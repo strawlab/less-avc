@@ -315,12 +315,6 @@ impl ProfileIdc {
             Self::Bare(value) | Self::Extra((value, _)) => *value,
         }
     }
-    fn is_monochrome(&self) -> bool {
-        match self {
-            Self::Bare(_) | Self::Extra((_, ChromaFormatIdc::Chroma420(_))) => false,
-            Self::Extra((_, ChromaFormatIdc::Monochrome(_))) => true,
-        }
-    }
     fn append_to_rbsp(&self, bv: &mut BitVec<u8, Msb0>) {
         match self {
             Self::Bare(_) => {}
@@ -797,14 +791,12 @@ fn extend_with_last_sample(dest: &mut Vec<u8>, row: &[u8], bit_depth: BitDepth, 
 fn macroblock(
     mbs_row: usize,
     mbs_col: usize,
-    result: &mut RbspData,
+    dest: &mut Vec<u8>,
     y4m_frame: &YCbCrImage<'_>,
     luma_only: bool,
 ) {
     if !(mbs_row == 0 && mbs_col == 0) {
-        result
-            .data
-            .extend(MacroblockType::I_PCM.as_encoded_macroblock_header());
+        dest.extend_from_slice(MacroblockType::I_PCM.as_encoded_macroblock_header());
     }
 
     let luma_size = (to_usize(y4m_frame.width), to_usize(y4m_frame.height));
@@ -813,10 +805,10 @@ fn macroblock(
     match &y4m_frame.planes {
         Planes::Mono(y_plane) | Planes::YCbCr((y_plane, _, _)) => match y_plane.bit_depth {
             BitDepth::Depth8 => {
-                copy_block::<16, false>(y_plane, luma_size, position, &mut result.data);
+                copy_block::<16, false>(y_plane, luma_size, position, dest);
             }
             BitDepth::Depth12 => {
-                copy_block::<16, true>(y_plane, luma_size, position, &mut result.data);
+                copy_block::<16, true>(y_plane, luma_size, position, dest);
             }
         },
     }
@@ -829,21 +821,34 @@ fn macroblock(
         Planes::Mono(y_plane) => {
             assert_eq!(y_plane.bit_depth, BitDepth::Depth8);
             // 2 macroblocks of chrominance at 8x8 each
-            result.data.extend(vec![128u8; 2 * 8 * 8]);
+            dest.extend(vec![128u8; 2 * 8 * 8]);
         }
         Planes::YCbCr((_, u_plane, v_plane)) => {
             let chroma_size = (luma_size.0 / 2, luma_size.1 / 2);
             match u_plane.bit_depth {
                 BitDepth::Depth8 => {
-                    copy_block::<8, false>(u_plane, chroma_size, position, &mut result.data);
-                    copy_block::<8, false>(v_plane, chroma_size, position, &mut result.data);
+                    copy_block::<8, false>(u_plane, chroma_size, position, dest);
+                    copy_block::<8, false>(v_plane, chroma_size, position, dest);
                 }
                 BitDepth::Depth12 => {
-                    copy_block::<8, true>(u_plane, chroma_size, position, &mut result.data);
-                    copy_block::<8, true>(v_plane, chroma_size, position, &mut result.data);
+                    copy_block::<8, true>(u_plane, chroma_size, position, dest);
+                    copy_block::<8, true>(v_plane, chroma_size, position, dest);
                 }
             }
         }
+    }
+}
+
+/// A reusable byte buffer whose `Debug` output shows only its size.
+#[derive(Default)]
+pub(crate) struct Scratch(pub(crate) Vec<u8>);
+
+impl core::fmt::Debug for Scratch {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Scratch")
+            .field("len", &self.0.len())
+            .field("capacity", &self.0.capacity())
+            .finish()
     }
 }
 

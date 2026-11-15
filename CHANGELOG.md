@@ -27,6 +27,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `NalUnit::max_nal_unit_len` giving the space needed. A buffer with that much
   spare capacity is reused without allocating, and callers that must not abort
   on allocation failure can reserve it with `Vec::try_reserve`.
+- `LessEncoder::encode_annex_b_into` encodes a frame and appends it to a
+  caller-provided `Vec<u8>`, reusing its intermediate buffer; with an output
+  buffer of `LessEncoder::max_annex_b_len` spare capacity, encoding does not
+  allocate after the first frame. `H264Writer` uses it, so writing a frame no
+  longer allocates either.
 
 ### Fixed
 
