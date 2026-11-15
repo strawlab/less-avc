@@ -10,10 +10,12 @@
 #[cfg(feature = "backtrace")]
 use std::backtrace::Backtrace;
 
+use alloc::vec::Vec;
+
 use super::{
     BitDepth, ChromaFormatIdc, Error, InitialNalUnits, MacroblockType, NalRefIdc, NalUnit,
-    NalUnitType, Planes, Pps, ProfileIdc, Result, SliceHeader, Sps, Vui, YCbCrImage, macroblock,
-    to_usize,
+    NalUnitType, Planes, Pps, ProfileIdc, RbspData, Result, Scratch, SliceHeader, Sps, Vui,
+    YCbCrImage, macroblock, nal_unit, to_usize,
 };
 
 /// Convert input images [`YCbCrImage`] into H.264 NAL units [`NalUnit`].
@@ -32,10 +34,14 @@ pub struct LessEncoder {
     /// consecutive ones must differ in it (H.264 7.4.3), so it alternates
     /// between 0 and 1.
     idr_pic_id: u32,
+    /// The slice header RBSP for `idr_pic_id` 0 and 1. It ends with the
+    /// `mb_type` of the first macroblock and the byte alignment before its
+    /// PCM samples.
+    slice_headers: [Vec<u8>; 2],
+    /// RBSP buffer reused by [`Self::encode_annex_b_into`].
+    scratch: Scratch,
     mbs_width: usize,
     mbs_height: usize,
-    sps: Sps,
-    pps: Pps,
 }
 
 impl LessEncoder {
@@ -146,10 +152,10 @@ impl LessEncoder {
             bit_depth,
             monochrome: y4m_frame.is_monochrome(),
             idr_pic_id: 0,
+            slice_headers: [0, 1].map(|id| SliceHeader::new(id).to_rbsp(&sps, &pps).data),
+            scratch: Scratch::default(),
             mbs_width,
             mbs_height,
-            sps,
-            pps,
         };
 
         let frame_nal_unit = self_.encode(y4m_frame)?;
@@ -163,11 +169,96 @@ impl LessEncoder {
 
     /// Encode a frame, converting an input image [`YCbCrImage`] into [`NalUnit`].
     ///
+    /// See [`Self::encode_annex_b_into`] for a variant that reuses buffers.
+    ///
     /// # Errors
     ///
     /// Returns an error if the image size or format differs from the first
     /// frame or if the image data do not match the declared size.
     pub fn encode(&mut self, y4m_frame: &YCbCrImage<'_>) -> Result<NalUnit> {
+        let mut rbsp = Vec::new();
+        self.encode_rbsp(y4m_frame, &mut rbsp)?;
+        Ok(NalUnit::new(
+            NalRefIdc::One,
+            NalUnitType::CodedSliceOfAnIDRPicture,
+            RbspData::new(rbsp),
+        ))
+    }
+
+    /// Encode a frame and append it to `out`, as with
+    /// [`NalUnit::write_annex_b`].
+    ///
+    /// This gives the same bytes as `encode(frame)?.to_annex_b_data()`, but
+    /// reuses buffers: the intermediate data are kept in the encoder, and
+    /// `out` only grows if it has less than [`Self::max_annex_b_len`] bytes of
+    /// spare capacity. After the first frame, encoding into a buffer with
+    /// enough capacity (e.g. one that is cleared and reused for every frame)
+    /// does not allocate. A caller that must not abort on allocation failure
+    /// can obtain the capacity of `out` with [`Vec::try_reserve`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image size or format differs from the first
+    /// frame or if the image data do not match the declared size. Then `out`
+    /// is left unchanged.
+    pub fn encode_annex_b_into(
+        &mut self,
+        y4m_frame: &YCbCrImage<'_>,
+        out: &mut Vec<u8>,
+    ) -> Result<()> {
+        let mut rbsp = core::mem::take(&mut self.scratch.0);
+        let result = self.encode_rbsp(y4m_frame, &mut rbsp);
+        if result.is_ok() {
+            nal_unit::write_nal(Self::slice_header_byte(), &rbsp, true, out);
+        }
+        self.scratch.0 = rbsp;
+        result
+    }
+
+    /// Upper bound of the bytes [`Self::encode_annex_b_into`] appends for one
+    /// frame (and of the length of `encode(frame)?.to_annex_b_data()`).
+    #[must_use]
+    pub fn max_annex_b_len(&self) -> usize {
+        let header_len = self.slice_headers.iter().map(Vec::len).max().unwrap_or(0);
+        nal_unit::max_nal_len(header_len.strict_add(self.picture_data_len()), true)
+    }
+
+    fn slice_header_byte() -> u8 {
+        nal_unit::nal_header_byte(&NalRefIdc::One, &NalUnitType::CodedSliceOfAnIDRPicture)
+    }
+
+    /// Length of the slice data RBSP after the slice header: all macroblocks
+    /// plus the final stop bit.
+    fn picture_data_len(&self) -> usize {
+        // `check_sizes` bounded the dimensions (and verified that the input
+        // data, which are about as large, exist). None of this arithmetic can
+        // overflow; `strict_*` makes sure of it.
+        let num_macroblocks = self.mbs_height.strict_mul(self.mbs_width);
+        let luma_row_bytes = match self.bit_depth {
+            BitDepth::Depth8 => 16,
+            BitDepth::Depth12 => 24,
+        };
+        let samples = if self.monochrome {
+            // luma only
+            num_macroblocks.strict_mul(luma_row_bytes).strict_mul(16)
+        } else {
+            // 4:2:0
+            num_macroblocks
+                .strict_mul(luma_row_bytes)
+                .strict_mul(16 * 3)
+                / 2
+        };
+        // `mb_type` of every macroblock but the first (which is part of the
+        // slice header), and the final slice stop bit.
+        let headers = (num_macroblocks - 1)
+            .strict_mul(MacroblockType::I_PCM.as_encoded_macroblock_header().len())
+            .strict_add(1);
+        samples.strict_add(headers)
+    }
+
+    /// Check `y4m_frame` and encode it as slice RBSP into `rbsp`, replacing
+    /// its contents. On error, `rbsp` is unchanged.
+    fn encode_rbsp(&mut self, y4m_frame: &YCbCrImage<'_>, rbsp: &mut Vec<u8>) -> Result<()> {
         // The sequence parameter set fixes size, chroma format and bit depth
         // (H.264 7.4.2.1.1) for all pictures.
         if (y4m_frame.width, y4m_frame.height) != (self.width, self.height)
@@ -182,60 +273,24 @@ impl LessEncoder {
         }
         y4m_frame.check_sizes()?;
 
-        let mut slice_data = SliceHeader::new(self.idr_pic_id).to_rbsp(&self.sps, &self.pps);
+        rbsp.clear();
+        let slice_header = &self.slice_headers[usize::from(self.idr_pic_id == 1)];
+        let picture_data_len = self.picture_data_len();
+        rbsp.reserve(slice_header.len().strict_add(picture_data_len));
+        rbsp.extend_from_slice(slice_header);
 
-        let luma_only = self.sps.profile_idc.is_monochrome();
-
-        // `check_sizes` bounded the dimensions and verified that the input
-        // data, which is about as large as the output, exist. None of this
-        // arithmetic can overflow; `strict_*` makes sure of it.
-        let num_macroblocks = self.mbs_height.strict_mul(self.mbs_width);
-
-        // reserve space for frame without requiring reallocation
-        let row_sz = match y4m_frame.luma_bit_depth() {
-            BitDepth::Depth8 => 16,
-            BitDepth::Depth12 => 24,
-        };
-        let orig_len = slice_data.data.len();
-
-        // space for macroblock data
-        let mut reserve_size = if luma_only {
-            // luma only in output
-            num_macroblocks.strict_mul(row_sz).strict_mul(16)
-        } else {
-            // 4:2:0
-            num_macroblocks.strict_mul(row_sz).strict_mul(16 * 3) / 2
-        };
-
-        // space for header and final slice stop bit
-        reserve_size = reserve_size.strict_add(
-            (num_macroblocks - 1)
-                .strict_mul(MacroblockType::I_PCM.as_encoded_macroblock_header().len())
-                .strict_add(1),
-        );
-
-        slice_data.data.reserve(reserve_size);
-
+        let luma_only = self.monochrome;
         for mbs_row in 0..self.mbs_height {
             for mbs_col in 0..self.mbs_width {
                 // todo: look at mb_skip_flag and mb_skip_run for luma only images.
-                macroblock(mbs_row, mbs_col, &mut slice_data, y4m_frame, luma_only);
+                macroblock(mbs_row, mbs_col, rbsp, y4m_frame, luma_only);
             }
         }
+        rbsp.push(0x80); // slice stop bit
 
-        slice_data.data.push(0x80); // slice stop bit
-
-        let final_len = slice_data.data.len();
-        let should_have_reserved = final_len - orig_len;
-
-        debug_assert_eq!(should_have_reserved, reserve_size);
+        debug_assert_eq!(rbsp.len(), slice_header.len() + picture_data_len);
 
         self.idr_pic_id ^= 1;
-
-        Ok(NalUnit::new(
-            NalRefIdc::One,
-            NalUnitType::CodedSliceOfAnIDRPicture,
-            slice_data,
-        ))
+        Ok(())
     }
 }

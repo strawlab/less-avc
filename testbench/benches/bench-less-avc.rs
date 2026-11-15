@@ -51,6 +51,27 @@ mod bench {
     }
 
     #[bench]
+    fn rgb8_1920x1080_encode_to_annex_b(b: &mut Bencher) {
+        let input_yuv = generate_image(&PixFmt::Rgb8, 1920, 1080).unwrap();
+        let frame_view = input_yuv.view();
+        let (_initial, mut encoder) = less_avc::LessEncoder::new(&frame_view).unwrap();
+        b.iter(|| encoder.encode(&frame_view).unwrap().to_annex_b_data());
+    }
+
+    #[bench]
+    fn rgb8_1920x1080_encode_annex_b_into(b: &mut Bencher) {
+        let input_yuv = generate_image(&PixFmt::Rgb8, 1920, 1080).unwrap();
+        let frame_view = input_yuv.view();
+        let (_initial, mut encoder) = less_avc::LessEncoder::new(&frame_view).unwrap();
+        let mut out = Vec::with_capacity(encoder.max_annex_b_len());
+        b.iter(|| {
+            out.clear();
+            encoder.encode_annex_b_into(&frame_view, &mut out).unwrap();
+            out.len()
+        });
+    }
+
+    #[bench]
     fn rgb12_1920x1080_write(b: &mut Bencher) {
         bench_write(b, &PixFmt::Rgb12, 1920, 1080);
     }

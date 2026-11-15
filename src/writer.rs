@@ -7,10 +7,8 @@
 
 //! Associates an encoder with a writer to allow writing encoded frames.
 
+use super::{Error, LessEncoder, Result, Scratch, YCbCrImage};
 use std::io::Write;
-use std::{vec, vec::Vec};
-
-use super::{Error, LessEncoder, Result, YCbCrImage};
 
 /// Write images to an [`std::io::Write`] implementation in `.h264` file format.
 ///
@@ -21,6 +19,9 @@ use super::{Error, LessEncoder, Result, YCbCrImage};
 /// usable. If writing to the sink fails (or panics), the sink may hold a
 /// partial NAL unit, so all further writes fail with
 /// [`Error::InconsistentState`]. [`Self::into_inner`] always returns the sink.
+///
+/// Encoding reuses one buffer, so after the first frame, writing a frame
+/// does not allocate (apart from what the sink does).
 #[derive(Debug)]
 pub struct H264Writer<W> {
     wtr: W,
@@ -28,6 +29,8 @@ pub struct H264Writer<W> {
     encoder: Option<LessEncoder>,
     /// Set while writing to the sink, and left set if that does not complete.
     failed: bool,
+    /// The encoded bytes of the current frame.
+    buf: Scratch,
 }
 
 impl<W: Write> H264Writer<W> {
@@ -41,6 +44,7 @@ impl<W: Write> H264Writer<W> {
             wtr,
             encoder: None,
             failed: false,
+            buf: Scratch::default(),
         })
     }
 
@@ -64,18 +68,21 @@ impl<W: Write> H264Writer<W> {
         }
 
         // Encode completely before touching the sink.
-        let (nal_units, new_encoder): (Vec<Vec<u8>>, _) = if let Some(encoder) = &mut self.encoder {
-            (vec![encoder.encode(frame)?.to_annex_b_data()], None)
+        let buf = &mut self.buf.0;
+        buf.clear();
+        let new_encoder = if let Some(encoder) = &mut self.encoder {
+            encoder.encode_annex_b_into(frame, buf)?;
+            None
         } else {
             let (initial, encoder) = LessEncoder::new(frame)?;
-            let nal_units = initial.into_iter().map(|n| n.to_annex_b_data());
-            (nal_units.collect(), Some(encoder))
+            for nal_unit in initial {
+                nal_unit.write_annex_b(buf);
+            }
+            Some(encoder)
         };
 
         self.failed = true;
-        for nal_unit in &nal_units {
-            self.wtr.write_all(nal_unit)?;
-        }
+        self.wtr.write_all(buf)?;
         self.failed = false;
 
         if new_encoder.is_some() {
