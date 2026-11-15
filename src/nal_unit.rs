@@ -279,7 +279,7 @@ pub struct InitialNalUnits {
     pub frame: NalUnit,
 }
 
-impl std::iter::IntoIterator for InitialNalUnits {
+impl IntoIterator for InitialNalUnits {
     type Item = NalUnit;
     type IntoIter = alloc::vec::IntoIter<Self::Item>;
     fn into_iter(self) -> Self::IntoIter {

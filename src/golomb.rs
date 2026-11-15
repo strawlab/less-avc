@@ -51,7 +51,7 @@ fn bv_exp_golomb(bv: &mut BitVec<u8, Msb0>, x: u32) {
 
 #[test]
 fn test_exp_goloumb() {
-    fn exp_golomb(x: u32) -> Vec<bool> {
+    fn exp_golomb(x: u32) -> std::vec::Vec<bool> {
         let mut bv = BitVec::new();
         bv_exp_golomb(&mut bv, x);
         let mut result = vec![];
@@ -92,7 +92,7 @@ fn bv_signed_exp_golomb(bv: &mut BitVec<u8, Msb0>, x: i32) {
 
 #[test]
 fn test_signed_exp_goloumb() {
-    fn signed_exp_golomb(x: i32) -> Vec<bool> {
+    fn signed_exp_golomb(x: i32) -> std::vec::Vec<bool> {
         let mut bv = BitVec::new();
         bv_signed_exp_golomb(&mut bv, x);
         let mut result = vec![];

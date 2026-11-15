@@ -27,7 +27,7 @@ enum WriteState<W> {
 impl<W: Write> WriteState<W> {
     fn write_frame(&mut self, frame: &YCbCrImage) -> Result<()> {
         // Temporarily replace ourself with a dummy value.
-        let orig_state = std::mem::replace(self, WriteState::MovedOut);
+        let orig_state = core::mem::replace(self, WriteState::MovedOut);
         let state = match orig_state {
             WriteState::Configured(fd) => {
                 let (initial_nal_data, encoder) = LessEncoder::new(frame)?;

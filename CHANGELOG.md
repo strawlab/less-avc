@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Require rust 1.73
+- Require rust 1.100 and use the 2024 edition.
+
+### Added
+
+- `Error` implements `core::error::Error`, also without the `std` feature.
 
 ## [0.1.5] - 2023-08-29
 

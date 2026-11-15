@@ -16,12 +16,18 @@
 //! (Future updates could include other encoding possibilities.) Bit depths of 8
 //! and 12 in monochrome and YCbCr colorspaces are supported. Tests ensure that
 //! data is losslessly encoded.
-#![cfg_attr(not(feature = "std"), no_std)]
+#![no_std]
 #![cfg_attr(feature = "backtrace", feature(error_generic_member_access))]
 #![deny(unsafe_code)]
 
-#[cfg(not(feature = "std"))]
-extern crate core as std;
+// Non-test code only uses `core` and `alloc` (plus `std` behind the "std"
+// feature), so the no_std build is checked even when "std" is enabled. Tests
+// get the full `std` macros.
+#[cfg(test)]
+#[macro_use]
+extern crate std;
+#[cfg(all(feature = "std", not(test)))]
+extern crate std;
 
 extern crate alloc;
 use alloc::{vec, vec::Vec};
@@ -79,7 +85,7 @@ pub enum Error {
         backtrace: Backtrace,
     },
 }
-type Result<T> = std::result::Result<T, Error>;
+type Result<T> = core::result::Result<T, Error>;
 
 #[cfg(feature = "std")]
 impl From<std::io::Error> for Error {
@@ -92,10 +98,10 @@ impl From<std::io::Error> for Error {
     }
 }
 
-#[cfg(feature = "std")]
-impl std::error::Error for Error {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+impl core::error::Error for Error {
+    fn source(&self) -> Option<&(dyn core::error::Error + 'static)> {
         match self {
+            #[cfg(feature = "std")]
             Error::IoError {
                 source,
                 #[cfg(feature = "backtrace")]
@@ -106,8 +112,8 @@ impl std::error::Error for Error {
     }
 }
 
-impl std::fmt::Display for Error {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::result::Result<(), std::fmt::Error> {
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Error::DataShapeProblem {
                 msg,
@@ -794,8 +800,8 @@ mod tests {
 
     #[test]
     fn test_encode() {
+        use core::ops::Deref;
         use h264_reader::rbsp::decode_nal;
-        use std::ops::Deref;
 
         let nal_with_escape = &b"\x67\x64\x00\x0A\xAC\x72\x84\x44\x26\x84\x00\x00\x03\x00\x04\x00\x00\x03\x00\xCA\x3C\x48\x96\x11\x80"[..];
         let rbsp = &b"\x64\x00\x0a\xac\x72\x84\x44\x26\x84\x00\x00\x00\x04\x00\x00\x00\xca\x3c\x48\x96\x11\x80"[..];
