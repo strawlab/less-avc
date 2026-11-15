@@ -10,14 +10,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Require rust 1.100 and use the 2024 edition.
+- Image planes need to hold only the visible image: rows no longer need to
+  be padded to whole macroblocks (16 luma, 8 chroma samples) and the last row
+  may end right after its last visible sample. Padded buffers are still
+  accepted. The padding is encoded by replicating the last visible column and
+  row instead of being copied from the caller's buffer.
 
 ### Added
 
 - `Error` implements `core::error::Error`, also without the `std` feature.
 - `Debug` implementations for all public types.
+- `LessEncoder::MAX_DIMENSION` (2^20 pixels): larger widths or heights are
+  rejected with `Error::UnsupportedImageSize`.
 
 ### Fixed
 
+- SEI messages whose payload size is a multiple of 255 were encoded with a
+  wrong `payloadSize` (H.264 7.3.2.3.1), so decoders misparsed them. Found by
+  pathscale/ps-less-avc, whose review of this crate also prompted several
+  other fixes below.
+- `H264Writer` became unusable after any error, even one caused by a frame
+  that could not be encoded, and `into_inner` then panicked. Now encoding
+  errors leave the writer usable and write nothing; only a failed write to the
+  sink makes it unusable (`Error::InconsistentState`), and `into_inner` always
+  returns the sink.
+- `LessEncoder::encode` accepted frames whose size or format differed from
+  the first frame: it panicked or, in release builds, silently encoded a crop.
+  It now returns `Error::DataShapeProblem`.
+- Color images whose planes had different bit depths were encoded into a
+  corrupt stream in release builds (and panicked in debug builds). They are now
+  rejected with `Error::DataShapeProblem`.
+- Widths or heights near `u32::MAX` overflowed during size computations
+  (panicking, or wrapping in release builds).
+- Whatever the caller's buffers held beyond the visible image was copied into
+  the stream (hidden only by the SPS cropping), which could leak data.
+- A zero width or height panicked; it is now `Error::DataShapeProblem`.
+- A buffer whose last row was shorter than the stride panicked.
+- Serializing a NAL unit allocated about three times the RBSP size, and the
+  returned `Vec` kept that capacity. 1.5 times is enough (H.264 7.4.1).
+- Every picture had `idr_pic_id` 0. Consecutive IDR pictures must differ in
+  it (H.264 7.4.3), and for these streams it is the only slice header field
+  that marks the start of a new picture (7.4.1.2.4). It now alternates between
+  0 and 1.
+- The SPS always signalled level 1, which allows at most 99 macroblocks
+  (176x144). It now signals the lowest level whose frame size limits fit
+  (H.264 Table A-1, A.3.1), or level 6.2 for frames larger than any level
+  allows. Frame rate and bit rate limits are not considered.
 - The `backtrace` feature builds on stable rust and enables `std`.
 - Out-of-range Exp-Golomb values panic in release builds instead of silently
   producing a wrong codeword.

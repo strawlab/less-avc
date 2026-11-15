@@ -73,13 +73,15 @@ pub enum Error {
         #[cfg(feature = "backtrace")]
         backtrace: Backtrace,
     },
-    /// The image size cannot be encoded.
+    /// The image size cannot be encoded: an odd height for color images, or
+    /// a width or height above [`LessEncoder::MAX_DIMENSION`].
     UnsupportedImageSize {
         /// Where the error was created.
         #[cfg(feature = "backtrace")]
         backtrace: Backtrace,
     },
-    /// Internal error: the encoder is in an unexpected state.
+    /// A previous write to the sink of an `H264Writer` failed, so the
+    /// writer cannot be used further.
     InconsistentState {
         /// Where the error was created.
         #[cfg(feature = "backtrace")]
@@ -142,13 +144,16 @@ impl core::fmt::Display for Error {
                 #[cfg(feature = "backtrace")]
                     backtrace: _,
             } => {
-                write!(f, "unsupported image size: even width and height required")
+                write!(f, "unsupported image size: odd color height or too large")
             }
             Error::InconsistentState {
                 #[cfg(feature = "backtrace")]
                     backtrace: _,
             } => {
-                write!(f, "internal error: inconsistent state")
+                write!(
+                    f,
+                    "a previous write failed; the writer cannot be used further"
+                )
             }
             #[cfg(feature = "std")]
             Error::IoError {
@@ -178,11 +183,6 @@ const fn to_usize(x: u32) -> usize {
         );
     }
     x as usize
-}
-
-#[inline]
-fn next_multiple(a: u32, b: u32) -> u32 {
-    a.div_ceil(b) * b
 }
 
 // H.264 definitions ------------------
@@ -387,7 +387,51 @@ struct Sps {
     // Future: expand with ability to set more parameters.
 }
 
+/// `level_idc` and `MaxFS` (maximum frame size in macroblocks) of each level,
+/// from H.264 Table A-1, in increasing order. Level 1b is omitted.
+const LEVEL_MAX_FS: [(u8, u64); 19] = [
+    (10, 99),
+    (11, 396),
+    (12, 396),
+    (13, 396),
+    (20, 396),
+    (21, 792),
+    (22, 1_620),
+    (30, 1_620),
+    (31, 3_600),
+    (32, 5_120),
+    (40, 8_192),
+    (41, 8_192),
+    (42, 8_704),
+    (50, 22_080),
+    (51, 36_864),
+    (52, 36_864),
+    (60, 139_264),
+    (61, 139_264),
+    (62, 139_264),
+];
+
 impl Sps {
+    /// The lowest level whose frame size limits fit this picture: at most
+    /// `MaxFS` macroblocks, and width and height each at most `sqrt(8 * MaxFS)`
+    /// macroblocks (A.3.1 items f and g). Larger pictures get the highest
+    /// level, 6.2, which they exceed.
+    ///
+    /// Frame rate and bit rate limits are not considered: the frame rate is
+    /// not known, and PCM coding exceeds every level's `MaxBR` anyway.
+    fn level_idc(&self) -> u8 {
+        let width = u64::from(self.pic_width_in_mbs_minus1) + 1;
+        let height = u64::from(self.pic_height_in_map_units_minus1) + 1;
+        LEVEL_MAX_FS
+            .iter()
+            .find(|&&(_, max_fs)| {
+                width * height <= max_fs
+                    && width * width <= 8 * max_fs
+                    && height * height <= 8 * max_fs
+            })
+            .map_or(62, |&(level_idc, _)| level_idc)
+    }
+
     fn new(
         profile_idc: ProfileIdc,
         pic_width_in_mbs_minus1: u32,
@@ -428,8 +472,7 @@ impl Sps {
         // reserved_zero_2bits = 0
         let reserved = 0x00;
 
-        // level_idc = 10
-        let level_idc = 10;
+        let level_idc = self.level_idc();
 
         let start = vec![profile_idc, reserved, level_idc];
         let mut bv: BitVec<u8, Msb0> = BitVec::from_vec(start);
@@ -566,17 +609,16 @@ impl Pps {
     }
 }
 
-struct SliceHeader {}
+struct SliceHeader {
+    /// Distinguishes consecutive IDR pictures (H.264 7.4.3).
+    idr_pic_id: u32,
+}
 
 impl SliceHeader {
-    fn new() -> Self {
-        Self {}
+    fn new(idr_pic_id: u32) -> Self {
+        Self { idr_pic_id }
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "per-picture fields such as idr_pic_id will live here"
-    )]
     fn to_rbsp(&self, sps: &Sps, pps: &Pps) -> RbspData {
         // We are `slice_layer_without_partitioning_rbsp` because we have
         // nal_unit_type 5 (NalUnitType::CodedSliceOfAnIDRPicture). Also
@@ -602,8 +644,7 @@ impl SliceHeader {
             bv.push(false);
         }
 
-        // idr_pic_id = 0
-        bv.extend_exp_golomb(0);
+        bv.extend_exp_golomb(self.idr_pic_id);
 
         if sps.pic_order_cnt_type == 0 {
             // pic_order_cnt_lsb = 0
@@ -673,46 +714,82 @@ fn test_macroblock_header() {
     }
 }
 
+/// Append one `block` x `block` sample block of `plane` to `dest`.
+///
+/// `width` and `height` are the visible size of the plane in samples. Samples
+/// beyond them (which the SPS crops away) are filled by replicating the last
+/// visible column and row, so only the visible image is read from `plane`.
+///
+/// `BLOCK` and `TWELVE_BIT` are const parameters so that the copies of whole
+/// rows, by far the most common case, have a constant length.
 #[inline]
-fn copy_to_macroblock_8bit(
-    mbs_row: usize,
-    mbs_col: usize,
-    src_plane: &DataPlane<'_>,
+fn copy_block<const BLOCK: usize, const TWELVE_BIT: bool>(
+    plane: &DataPlane<'_>,
+    (width, height): (usize, usize),
+    (mbs_row, mbs_col): (usize, usize),
     dest: &mut Vec<u8>,
-    dest_sz: usize,
 ) {
-    // `dest_sz` will be 16 when copying luma block and 8 when copying 4:2:0
-    // chroma block.
-    let src_data = src_plane.data;
-    let src_stride = src_plane.stride;
-    for src_row in (mbs_row * dest_sz)..((mbs_row + 1) * dest_sz) {
-        // This copies beyond end of source pixel data but still within source
-        // buffer.
-        let row_chunk = &src_data[src_row * src_stride..(src_row + 1) * src_stride];
-        let chunk = &row_chunk[mbs_col * dest_sz..(mbs_col + 1) * dest_sz];
-        dest.extend(chunk);
+    debug_assert_eq!(TWELVE_BIT, plane.bit_depth == BitDepth::Depth12);
+    // For 12 bits, two samples are packed into three bytes. `x0`, `BLOCK` and
+    // the visible width are all even, so whole sample pairs are copied.
+    let to_bytes = |samples: usize| {
+        if TWELVE_BIT { samples * 3 / 2 } else { samples }
+    };
+    let block = BLOCK;
+    let x0 = mbs_col * block;
+    let y0 = mbs_row * block;
+    debug_assert!(
+        x0 < width && y0 < height,
+        "block starts in the visible image"
+    );
+    let visible_cols = (width - x0).min(block);
+    let visible_rows = (height - y0).min(block);
+    let start_x = to_bytes(x0);
+    let copy_len = to_bytes(visible_cols);
+    let rows = (y0..y0 + visible_rows).map(|y| {
+        let row_start = y * plane.stride + start_x;
+        &plane.data[row_start..row_start + copy_len]
+    });
+    if visible_cols == block {
+        let block_row_bytes = to_bytes(BLOCK);
+        for y in y0..y0 + visible_rows {
+            let row_start = y * plane.stride + start_x;
+            dest.extend_from_slice(&plane.data[row_start..row_start + block_row_bytes]);
+        }
+    } else {
+        for src in rows {
+            dest.extend_from_slice(src);
+            extend_with_last_sample(dest, src, plane.bit_depth, block - visible_cols);
+        }
+    }
+    // Bottom padding: repeat the last (already right-padded) row.
+    let block_row_bytes = to_bytes(block);
+    for _ in visible_rows..block {
+        dest.extend_from_within(dest.len() - block_row_bytes..);
     }
 }
 
-#[inline]
-fn copy_to_macroblock_12bit(
-    mbs_row: usize,
-    mbs_col: usize,
-    src_plane: &DataPlane<'_>,
-    dest: &mut Vec<u8>,
-    dest_sz: usize,
-) {
-    // `dest_sz` will be 24 when copying luma block and 12 when copying 4:2:0
-    // chroma block.
-    let src_data = src_plane.data;
-    let src_stride = src_plane.stride;
-    let src_sz = dest_sz / 3 * 2;
-    for src_row in (mbs_row * src_sz)..((mbs_row + 1) * src_sz) {
-        // This copies beyond end of source pixel data but still within source
-        // buffer.
-        let row_chunk = &src_data[src_row * src_stride..(src_row + 1) * src_stride];
-        let chunk = &row_chunk[mbs_col * dest_sz..(mbs_col + 1) * dest_sz];
-        dest.extend(chunk);
+/// Append `count` copies of the last sample in `row` to `dest`.
+fn extend_with_last_sample(dest: &mut Vec<u8>, row: &[u8], bit_depth: BitDepth, count: usize) {
+    match bit_depth {
+        BitDepth::Depth8 => {
+            let last = *row.last().expect("visible row is not empty");
+            dest.extend(core::iter::repeat_n(last, count));
+        }
+        BitDepth::Depth12 => {
+            // A group [b0, b1, b2] holds the samples b0:b1_hi and b1_lo:b2.
+            // Pack the second (last) sample twice.
+            let [_, b1, b2] = *row
+                .as_chunks::<3>()
+                .0
+                .last()
+                .expect("visible row is not empty");
+            let hi = b1 & 0x0F;
+            let pair = [(hi << 4) | (b2 >> 4), (b2 << 4) | hi, b2];
+            for _ in 0..count / 2 {
+                dest.extend_from_slice(&pair);
+            }
+        }
     }
 }
 
@@ -730,13 +807,16 @@ fn macroblock(
             .extend(MacroblockType::I_PCM.as_encoded_macroblock_header());
     }
 
+    let luma_size = (to_usize(y4m_frame.width), to_usize(y4m_frame.height));
+    let position = (mbs_row, mbs_col);
+
     match &y4m_frame.planes {
         Planes::Mono(y_plane) | Planes::YCbCr((y_plane, _, _)) => match y_plane.bit_depth {
             BitDepth::Depth8 => {
-                copy_to_macroblock_8bit(mbs_row, mbs_col, y_plane, &mut result.data, 16);
+                copy_block::<16, false>(y_plane, luma_size, position, &mut result.data);
             }
             BitDepth::Depth12 => {
-                copy_to_macroblock_12bit(mbs_row, mbs_col, y_plane, &mut result.data, 24);
+                copy_block::<16, true>(y_plane, luma_size, position, &mut result.data);
             }
         },
     }
@@ -752,15 +832,15 @@ fn macroblock(
             result.data.extend(vec![128u8; 2 * 8 * 8]);
         }
         Planes::YCbCr((_, u_plane, v_plane)) => {
-            assert_eq!(u_plane.bit_depth, v_plane.bit_depth);
+            let chroma_size = (luma_size.0 / 2, luma_size.1 / 2);
             match u_plane.bit_depth {
                 BitDepth::Depth8 => {
-                    copy_to_macroblock_8bit(mbs_row, mbs_col, u_plane, &mut result.data, 8);
-                    copy_to_macroblock_8bit(mbs_row, mbs_col, v_plane, &mut result.data, 8);
+                    copy_block::<8, false>(u_plane, chroma_size, position, &mut result.data);
+                    copy_block::<8, false>(v_plane, chroma_size, position, &mut result.data);
                 }
                 BitDepth::Depth12 => {
-                    copy_to_macroblock_12bit(mbs_row, mbs_col, u_plane, &mut result.data, 12);
-                    copy_to_macroblock_12bit(mbs_row, mbs_col, v_plane, &mut result.data, 12);
+                    copy_block::<8, true>(u_plane, chroma_size, position, &mut result.data);
+                    copy_block::<8, true>(v_plane, chroma_size, position, &mut result.data);
                 }
             }
         }
@@ -805,15 +885,6 @@ mod tests {
         nal::{Nal, RefNal, pps::PicParameterSet, sps::SeqParameterSet},
         rbsp::BitReader,
     };
-
-    #[test]
-    fn test_next_multiple() {
-        assert_eq!(next_multiple(10, 16), 16);
-        assert_eq!(next_multiple(11, 16), 16);
-        assert_eq!(next_multiple(15, 16), 16);
-        assert_eq!(next_multiple(16, 16), 16);
-        assert_eq!(next_multiple(17, 16), 32);
-    }
 
     #[test]
     fn test_encode() {
@@ -902,7 +973,7 @@ mod tests {
     fn test_slice_header() {
         let sps = Sps::new(ProfileIdc::baseline(), 5, 5, None, None);
         let pps = Pps::new(0);
-        let payload = SliceHeader::new().to_rbsp(&sps, &pps);
+        let payload = SliceHeader::new(0).to_rbsp(&sps, &pps);
 
         let sps = SeqParameterSet::from_bits(BitReader::new(&HELLO_SPS[5..])).unwrap();
         let mut ctx = Context::default();
@@ -923,6 +994,7 @@ mod tests {
                 &ctx,
                 &mut nal.rbsp_bits(),
                 nal.header().unwrap(),
+                None,
             )
             .unwrap()
             .0
@@ -933,6 +1005,7 @@ mod tests {
             &ctx,
             &mut nal.rbsp_bits(),
             nal.header().unwrap(),
+            None,
         )
         .unwrap()
         .0;
