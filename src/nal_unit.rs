@@ -71,9 +71,34 @@ impl NalUnit {
 }
 
 /// Calculate the maximum possible NAL buffer size for a given RBSP size.
+///
+/// [`rbsp_to_ebsp`] inserts an `emulation_prevention_three_byte` only after
+/// two zero bytes that are followed by a third byte (H.264 7.4.1), so at most
+/// one byte per two input bytes, whatever the input. (It never appends the
+/// final `0x03` that 7.4.1 requires after an RBSP ending in `0x00`; that case
+/// cannot arise from this crate, whose RBSPs end in `rbsp_trailing_bits`.)
 #[inline]
 fn calc_max_nal_buf_size(rbsp_size: usize) -> usize {
-    rbsp_size.strict_mul(3).div_ceil(2).strict_mul(2)
+    rbsp_size.strict_add(rbsp_size / 2)
+}
+
+#[test]
+fn test_worst_case_fits_max_nal_buf_size() {
+    // All zeros escape as often as possible: 00 00 03 00 00 03 ...
+    for len in 0..64 {
+        for rbsp in [
+            vec![0u8; len],
+            [0u8, 0, 1].repeat(len / 3 + 1)[..len].to_vec(),
+        ] {
+            let mut encoded = vec![0u8; calc_max_nal_buf_size(len)];
+            let sz = rbsp_to_ebsp(&rbsp, &mut encoded);
+            encoded.truncate(sz);
+            // `decode_nal` skips the first byte, which would be the NAL header.
+            encoded.insert(0, 0);
+            let decoded = h264_reader::rbsp::decode_nal(&encoded).unwrap();
+            assert_eq!(decoded.as_ref(), rbsp.as_slice(), "length {len}");
+        }
+    }
 }
 
 /// Convert Raw byte sequence payload (RBSP) data to Encapsulated Byte Sequence

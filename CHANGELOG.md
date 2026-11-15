@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the stream (hidden only by the SPS cropping), which could leak data.
 - A zero width or height panicked; it is now `Error::DataShapeProblem`.
 - A buffer whose last row was shorter than the stride panicked.
+- Serializing a NAL unit allocated about three times the RBSP size, and the
+  returned `Vec` kept that capacity. 1.5 times is enough (H.264 7.4.1).
 - The `backtrace` feature builds on stable rust and enables `std`.
 - Out-of-range Exp-Golomb values panic in release builds instead of silently
   producing a wrong codeword.
