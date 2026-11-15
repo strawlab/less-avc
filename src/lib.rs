@@ -566,17 +566,16 @@ impl Pps {
     }
 }
 
-struct SliceHeader {}
+struct SliceHeader {
+    /// Distinguishes consecutive IDR pictures (H.264 7.4.3).
+    idr_pic_id: u32,
+}
 
 impl SliceHeader {
-    fn new() -> Self {
-        Self {}
+    fn new(idr_pic_id: u32) -> Self {
+        Self { idr_pic_id }
     }
 
-    #[expect(
-        clippy::unused_self,
-        reason = "per-picture fields such as idr_pic_id will live here"
-    )]
     fn to_rbsp(&self, sps: &Sps, pps: &Pps) -> RbspData {
         // We are `slice_layer_without_partitioning_rbsp` because we have
         // nal_unit_type 5 (NalUnitType::CodedSliceOfAnIDRPicture). Also
@@ -602,8 +601,7 @@ impl SliceHeader {
             bv.push(false);
         }
 
-        // idr_pic_id = 0
-        bv.extend_exp_golomb(0);
+        bv.extend_exp_golomb(self.idr_pic_id);
 
         if sps.pic_order_cnt_type == 0 {
             // pic_order_cnt_lsb = 0
@@ -932,7 +930,7 @@ mod tests {
     fn test_slice_header() {
         let sps = Sps::new(ProfileIdc::baseline(), 5, 5, None, None);
         let pps = Pps::new(0);
-        let payload = SliceHeader::new().to_rbsp(&sps, &pps);
+        let payload = SliceHeader::new(0).to_rbsp(&sps, &pps);
 
         let sps = SeqParameterSet::from_bits(BitReader::new(&HELLO_SPS[5..])).unwrap();
         let mut ctx = Context::default();

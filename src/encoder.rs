@@ -28,6 +28,10 @@ pub struct LessEncoder {
     height: u32,
     bit_depth: BitDepth,
     monochrome: bool,
+    /// `idr_pic_id` of the next picture. Every picture is an IDR picture, and
+    /// consecutive ones must differ in it (H.264 7.4.3), so it alternates
+    /// between 0 and 1.
+    idr_pic_id: u32,
     mbs_width: usize,
     mbs_height: usize,
     sps: Sps,
@@ -141,6 +145,7 @@ impl LessEncoder {
             height,
             bit_depth,
             monochrome: y4m_frame.is_monochrome(),
+            idr_pic_id: 0,
             mbs_width,
             mbs_height,
             sps,
@@ -177,7 +182,7 @@ impl LessEncoder {
         }
         y4m_frame.check_sizes()?;
 
-        let mut slice_data = SliceHeader::new().to_rbsp(&self.sps, &self.pps);
+        let mut slice_data = SliceHeader::new(self.idr_pic_id).to_rbsp(&self.sps, &self.pps);
 
         let luma_only = self.sps.profile_idc.is_monochrome();
 
@@ -224,6 +229,8 @@ impl LessEncoder {
         let should_have_reserved = final_len - orig_len;
 
         debug_assert_eq!(should_have_reserved, reserve_size);
+
+        self.idr_pic_id ^= 1;
 
         Ok(NalUnit::new(
             NalRefIdc::One,

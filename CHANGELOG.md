@@ -48,6 +48,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A buffer whose last row was shorter than the stride panicked.
 - Serializing a NAL unit allocated about three times the RBSP size, and the
   returned `Vec` kept that capacity. 1.5 times is enough (H.264 7.4.1).
+- Every picture had `idr_pic_id` 0. Consecutive IDR pictures must differ in
+  it (H.264 7.4.3), and for these streams it is the only slice header field
+  that marks the start of a new picture (7.4.1.2.4). It now alternates between
+  0 and 1.
 - The `backtrace` feature builds on stable rust and enables `std`.
 - Out-of-range Exp-Golomb values panic in release builds instead of silently
   producing a wrong codeword.
