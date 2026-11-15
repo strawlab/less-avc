@@ -387,7 +387,51 @@ struct Sps {
     // Future: expand with ability to set more parameters.
 }
 
+/// `level_idc` and `MaxFS` (maximum frame size in macroblocks) of each level,
+/// from H.264 Table A-1, in increasing order. Level 1b is omitted.
+const LEVEL_MAX_FS: [(u8, u64); 19] = [
+    (10, 99),
+    (11, 396),
+    (12, 396),
+    (13, 396),
+    (20, 396),
+    (21, 792),
+    (22, 1_620),
+    (30, 1_620),
+    (31, 3_600),
+    (32, 5_120),
+    (40, 8_192),
+    (41, 8_192),
+    (42, 8_704),
+    (50, 22_080),
+    (51, 36_864),
+    (52, 36_864),
+    (60, 139_264),
+    (61, 139_264),
+    (62, 139_264),
+];
+
 impl Sps {
+    /// The lowest level whose frame size limits fit this picture: at most
+    /// `MaxFS` macroblocks, and width and height each at most `sqrt(8 * MaxFS)`
+    /// macroblocks (A.3.1 items f and g). Larger pictures get the highest
+    /// level, 6.2, which they exceed.
+    ///
+    /// Frame rate and bit rate limits are not considered: the frame rate is
+    /// not known, and PCM coding exceeds every level's `MaxBR` anyway.
+    fn level_idc(&self) -> u8 {
+        let width = u64::from(self.pic_width_in_mbs_minus1) + 1;
+        let height = u64::from(self.pic_height_in_map_units_minus1) + 1;
+        LEVEL_MAX_FS
+            .iter()
+            .find(|&&(_, max_fs)| {
+                width * height <= max_fs
+                    && width * width <= 8 * max_fs
+                    && height * height <= 8 * max_fs
+            })
+            .map_or(62, |&(level_idc, _)| level_idc)
+    }
+
     fn new(
         profile_idc: ProfileIdc,
         pic_width_in_mbs_minus1: u32,
@@ -428,8 +472,7 @@ impl Sps {
         // reserved_zero_2bits = 0
         let reserved = 0x00;
 
-        // level_idc = 10
-        let level_idc = 10;
+        let level_idc = self.level_idc();
 
         let start = vec![profile_idc, reserved, level_idc];
         let mut bv: BitVec<u8, Msb0> = BitVec::from_vec(start);

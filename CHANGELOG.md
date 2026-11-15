@@ -52,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it (H.264 7.4.3), and for these streams it is the only slice header field
   that marks the start of a new picture (7.4.1.2.4). It now alternates between
   0 and 1.
+- The SPS always signalled level 1, which allows at most 99 macroblocks
+  (176x144). It now signals the lowest level whose frame size limits fit
+  (H.264 Table A-1, A.3.1), or level 6.2 for frames larger than any level
+  allows. Frame rate and bit rate limits are not considered.
 - The `backtrace` feature builds on stable rust and enables `std`.
 - Out-of-range Exp-Golomb values panic in release builds instead of silently
   producing a wrong codeword.
