@@ -21,6 +21,7 @@ Features and characteristics:
   [ffmpeg](https://ffmpeg.org) to ensure encoded image is losslessly preserved.
 - Can be compiled without using the rust standard library `std`. In other words,
   the `no_std` attribute is specified. (A global allocator is required.)
+- Requires rust 1.100 or later.
 
 Desired but not implemented feature:
  - Support for other bit-depths and chroma sampling resolutions (e.g. 4:4:4).
