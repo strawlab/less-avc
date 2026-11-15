@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- SEI messages whose payload size is a multiple of 255 were encoded with a
+  wrong `payloadSize` (H.264 7.3.2.3.1), so decoders misparsed them. Found by
+  pathscale/ps-less-avc, whose review of this crate also prompted several
+  other fixes below.
 - The `backtrace` feature builds on stable rust and enables `std`.
 - Out-of-range Exp-Golomb values panic in release builds instead of silently
   producing a wrong codeword.

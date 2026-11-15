@@ -46,22 +46,20 @@ impl SupplementalEnhancementInformation {
     #[must_use]
     #[expect(
         clippy::missing_panics_doc,
-        reason = "the size byte is reduced to at most 255 before conversion"
+        reason = "a remainder modulo 255 always fits in u8"
     )]
     pub fn to_rbsp(&self) -> RbspData {
         let (payload_type, payload) = match &self {
             Self::UserDataUnregistered(udr) => (5u8, udr.to_sei_payload()),
         };
-        let mut payload_size = payload.len();
-        let mut num_ff_bytes = 0;
-        while payload_size > 255 {
-            num_ff_bytes += 1;
-            payload_size -= 0xff;
-        }
-        let mut result = vec![0xff; num_ff_bytes + 2];
-        let size_idx = result.len() - 1;
-        result[0] = payload_type;
-        result[size_idx] = u8::try_from(payload_size).expect("reduced to at most 255 above");
+        // H.264 7.3.2.3.1: one 0xFF byte per full 255, then the remainder as
+        // `last_payload_size_byte`, which therefore is never 0xFF.
+        let num_ff_bytes = payload.len() / 255;
+        let last_payload_size_byte =
+            u8::try_from(payload.len() % 255).expect("remainder is below 255");
+        let mut result = vec![payload_type];
+        result.extend(core::iter::repeat_n(0xff, num_ff_bytes));
+        result.push(last_payload_size_byte);
 
         result.extend(payload);
         result.push(0x80); // rbsp_trailing_bits
