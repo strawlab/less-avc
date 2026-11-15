@@ -35,6 +35,14 @@ pub struct LessEncoder {
 }
 
 impl LessEncoder {
+    /// The largest supported width or height, in pixels (2^20).
+    ///
+    /// This bound keeps all size arithmetic far from overflow. It is much
+    /// larger than any H.264 level allows (Level 6.2 allows about 16880 pixels
+    /// along a side); larger frames are encoded, but are not conformant to any
+    /// level.
+    pub const MAX_DIMENSION: u32 = 1 << 20;
+
     /// Initialize an encoder and encode first frame.
     ///
     /// The sequence parameter set and picture parameter set are inferred from
@@ -173,7 +181,10 @@ impl LessEncoder {
 
         let luma_only = self.sps.profile_idc.is_monochrome();
 
-        let num_macroblocks = self.mbs_height * self.mbs_width;
+        // `check_sizes` bounded the dimensions and verified that the input
+        // data, which is about as large as the output, exist. None of this
+        // arithmetic can overflow; `strict_*` makes sure of it.
+        let num_macroblocks = self.mbs_height.strict_mul(self.mbs_width);
 
         // reserve space for frame without requiring reallocation
         let row_sz = match y4m_frame.luma_bit_depth() {
@@ -185,15 +196,18 @@ impl LessEncoder {
         // space for macroblock data
         let mut reserve_size = if luma_only {
             // luma only in output
-            num_macroblocks * row_sz * 16
+            num_macroblocks.strict_mul(row_sz).strict_mul(16)
         } else {
             // 4:2:0
-            num_macroblocks * row_sz * 16 * 3 / 2
+            num_macroblocks.strict_mul(row_sz).strict_mul(16 * 3) / 2
         };
 
         // space for header and final slice stop bit
-        reserve_size +=
-            (num_macroblocks - 1) * MacroblockType::I_PCM.as_encoded_macroblock_header().len() + 1;
+        reserve_size = reserve_size.strict_add(
+            (num_macroblocks - 1)
+                .strict_mul(MacroblockType::I_PCM.as_encoded_macroblock_header().len())
+                .strict_add(1),
+        );
 
         slice_data.data.reserve(reserve_size);
 

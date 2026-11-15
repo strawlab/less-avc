@@ -12,7 +12,7 @@ use core::fmt;
 #[cfg(feature = "backtrace")]
 use std::backtrace::Backtrace;
 
-use super::{BitDepth, Error, Result, next_multiple, to_usize};
+use super::{BitDepth, Error, LessEncoder, Result, next_multiple, to_usize};
 
 /// An image in YCbCr format
 ///
@@ -83,6 +83,12 @@ impl YCbCrImage<'_> {
             #[cfg(feature = "backtrace")]
             backtrace: Backtrace::capture(),
         };
+        if self.width > LessEncoder::MAX_DIMENSION || self.height > LessEncoder::MAX_DIMENSION {
+            return Err(Error::UnsupportedImageSize {
+                #[cfg(feature = "backtrace")]
+                backtrace: Backtrace::capture(),
+            });
+        }
         match &self.planes {
             Planes::Mono(y) => {
                 // Two 12 bit samples are packed into three bytes.

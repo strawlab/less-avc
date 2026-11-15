@@ -73,7 +73,8 @@ pub enum Error {
         #[cfg(feature = "backtrace")]
         backtrace: Backtrace,
     },
-    /// The image size cannot be encoded.
+    /// The image size cannot be encoded: an odd height for color images, or
+    /// a width or height above [`LessEncoder::MAX_DIMENSION`].
     UnsupportedImageSize {
         /// Where the error was created.
         #[cfg(feature = "backtrace")]
@@ -143,7 +144,7 @@ impl core::fmt::Display for Error {
                 #[cfg(feature = "backtrace")]
                     backtrace: _,
             } => {
-                write!(f, "unsupported image size: even width and height required")
+                write!(f, "unsupported image size: odd color height or too large")
             }
             Error::InconsistentState {
                 #[cfg(feature = "backtrace")]

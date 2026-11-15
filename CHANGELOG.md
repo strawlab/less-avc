@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `Error` implements `core::error::Error`, also without the `std` feature.
 - `Debug` implementations for all public types.
+- `LessEncoder::MAX_DIMENSION` (2^20 pixels): larger widths or heights are
+  rejected with `Error::UnsupportedImageSize`.
 
 ### Fixed
 
@@ -33,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Color images whose planes had different bit depths were encoded into a
   corrupt stream in release builds (and panicked in debug builds). They are now
   rejected with `Error::DataShapeProblem`.
+- Widths or heights near `u32::MAX` overflowed during size computations
+  (panicking, or wrapping in release builds).
 - The `backtrace` feature builds on stable rust and enables `std`.
 - Out-of-range Exp-Golomb values panic in release builds instead of silently
   producing a wrong codeword.
