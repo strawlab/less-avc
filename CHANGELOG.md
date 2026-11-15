@@ -27,6 +27,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   errors leave the writer usable and write nothing; only a failed write to the
   sink makes it unusable (`Error::InconsistentState`), and `into_inner` always
   returns the sink.
+- `LessEncoder::encode` accepted frames whose size or format differed from
+  the first frame: it panicked or, in release builds, silently encoded a crop.
+  It now returns `Error::DataShapeProblem`.
+- Color images whose planes had different bit depths were encoded into a
+  corrupt stream in release builds (and panicked in debug builds). They are now
+  rejected with `Error::DataShapeProblem`.
 - The `backtrace` feature builds on stable rust and enables `std`.
 - Out-of-range Exp-Golomb values panic in release builds instead of silently
   producing a wrong codeword.

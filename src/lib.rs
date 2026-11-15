@@ -756,7 +756,10 @@ fn macroblock(
             result.data.extend(vec![128u8; 2 * 8 * 8]);
         }
         Planes::YCbCr((_, u_plane, v_plane)) => {
-            assert_eq!(u_plane.bit_depth, v_plane.bit_depth);
+            debug_assert_eq!(
+                u_plane.bit_depth, v_plane.bit_depth,
+                "checked in check_sizes"
+            );
             match u_plane.bit_depth {
                 BitDepth::Depth8 => {
                     copy_to_macroblock_8bit(mbs_row, mbs_col, u_plane, &mut result.data, 8);

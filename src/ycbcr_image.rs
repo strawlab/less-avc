@@ -72,7 +72,52 @@ impl fmt::Debug for DataPlane<'_> {
 }
 
 impl YCbCrImage<'_> {
+    pub(crate) fn is_monochrome(&self) -> bool {
+        matches!(self.planes, Planes::Mono(_))
+    }
+
+    /// Check size and format constraints that do not depend on the data.
+    fn check_format(&self) -> Result<()> {
+        let shape_problem = |msg| Error::DataShapeProblem {
+            msg,
+            #[cfg(feature = "backtrace")]
+            backtrace: Backtrace::capture(),
+        };
+        match &self.planes {
+            Planes::Mono(y) => {
+                // Two 12 bit samples are packed into three bytes.
+                if y.bit_depth == BitDepth::Depth12 && !self.width.is_multiple_of(2) {
+                    return Err(shape_problem("width must be divisible by 2 (except mono8)"));
+                }
+            }
+            Planes::YCbCr((y, cb, cr)) => {
+                if y.bit_depth != cb.bit_depth || y.bit_depth != cr.bit_depth {
+                    return Err(shape_problem("all planes must have the same bit depth"));
+                }
+                // 4:2:0 crops in units of 2 samples (H.264 eq. 7-19 to 7-22).
+                // With 12 bits, chroma rows must also pack into whole bytes.
+                if y.bit_depth == BitDepth::Depth12 && !self.width.is_multiple_of(4) {
+                    return Err(shape_problem(
+                        "for bit depth 12 color, width must be divisible by 4",
+                    ));
+                }
+                if !self.width.is_multiple_of(2) {
+                    return Err(shape_problem("width must be divisible by 2 (except mono8)"));
+                }
+                if !self.height.is_multiple_of(2) {
+                    return Err(Error::UnsupportedImageSize {
+                        #[cfg(feature = "backtrace")]
+                        backtrace: Backtrace::capture(),
+                    });
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn check_sizes(&self) -> Result<()> {
+        self.check_format()?;
+
         match &self.planes {
             Planes::Mono(y_plane) | Planes::YCbCr((y_plane, _, _)) => {
                 y_plane.check_sizes(self.width, self.height, 16)?;

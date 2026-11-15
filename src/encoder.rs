@@ -23,8 +23,11 @@ use super::{
 /// and then repeatedly appending pictures.
 #[derive(Debug)]
 pub struct LessEncoder {
+    // The format of the first frame, which all later frames must share.
     width: u32,
     height: u32,
+    bit_depth: BitDepth,
+    monochrome: bool,
     mbs_width: usize,
     mbs_height: usize,
     sps: Sps,
@@ -42,11 +45,11 @@ impl LessEncoder {
     /// Returns an error if the image size or format cannot be encoded or if the
     /// image data do not match the declared size.
     pub fn new(y4m_frame: &YCbCrImage<'_>) -> Result<(InitialNalUnits, Self)> {
+        y4m_frame.check_sizes()?;
+
         let width = y4m_frame.width;
         let height = y4m_frame.height;
-
         let bit_depth = y4m_frame.luma_bit_depth();
-        check_width_alignment(y4m_frame)?;
 
         #[expect(non_snake_case, reason = "names follow the H.264 specification")]
         let (profile_idc, SubWidthC, SubHeightC) = match (&y4m_frame.planes, bit_depth) {
@@ -128,6 +131,8 @@ impl LessEncoder {
         let mut self_ = Self {
             width,
             height,
+            bit_depth,
+            monochrome: y4m_frame.is_monochrome(),
             mbs_width,
             mbs_height,
             sps,
@@ -147,12 +152,22 @@ impl LessEncoder {
     ///
     /// # Errors
     ///
-    /// Returns an error if the image data do not match the declared size.
+    /// Returns an error if the image size or format differs from the first
+    /// frame or if the image data do not match the declared size.
     pub fn encode(&mut self, y4m_frame: &YCbCrImage<'_>) -> Result<NalUnit> {
+        // The sequence parameter set fixes size, chroma format and bit depth
+        // (H.264 7.4.2.1.1) for all pictures.
+        if (y4m_frame.width, y4m_frame.height) != (self.width, self.height)
+            || y4m_frame.luma_bit_depth() != self.bit_depth
+            || y4m_frame.is_monochrome() != self.monochrome
+        {
+            return Err(Error::DataShapeProblem {
+                msg: "frame size or format differs from the first frame",
+                #[cfg(feature = "backtrace")]
+                backtrace: Backtrace::capture(),
+            });
+        }
         y4m_frame.check_sizes()?;
-
-        debug_assert_eq!(self.width, y4m_frame.width);
-        debug_assert_eq!(self.height, y4m_frame.height);
 
         let mut slice_data = SliceHeader::new().to_rbsp(&self.sps, &self.pps);
 
@@ -201,30 +216,5 @@ impl LessEncoder {
             NalUnitType::CodedSliceOfAnIDRPicture,
             slice_data,
         ))
-    }
-}
-
-/// Check the width constraints that depend on the pixel format.
-fn check_width_alignment(y4m_frame: &YCbCrImage<'_>) -> Result<()> {
-    let width = y4m_frame.width;
-    let bit_depth = y4m_frame.luma_bit_depth();
-
-    if let (Planes::YCbCr(_), BitDepth::Depth12, false) =
-        (&y4m_frame.planes, &bit_depth, width.is_multiple_of(4))
-    {
-        return Err(Error::DataShapeProblem {
-            msg: "for bit depth 12 color, width must be divisible by 4",
-            #[cfg(feature = "backtrace")]
-            backtrace: Backtrace::capture(),
-        });
-    }
-
-    match (&y4m_frame.planes, &bit_depth, width.is_multiple_of(2)) {
-        (Planes::Mono(_), BitDepth::Depth8, false) | (_, _, true) => Ok(()),
-        (_, _, false) => Err(Error::DataShapeProblem {
-            msg: "width must be divisible by 2 (except mono8)",
-            #[cfg(feature = "backtrace")]
-            backtrace: Backtrace::capture(),
-        }),
     }
 }
