@@ -953,6 +953,7 @@ mod tests {
                 &ctx,
                 &mut nal.rbsp_bits(),
                 nal.header().unwrap(),
+                None,
             )
             .unwrap()
             .0
@@ -963,6 +964,7 @@ mod tests {
             &ctx,
             &mut nal.rbsp_bits(),
             nal.header().unwrap(),
+            None,
         )
         .unwrap()
         .0;
