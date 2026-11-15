@@ -44,7 +44,16 @@ pathscale fork (pathscale/ps-less-avc), where several of these came up.
 - **Struct variant for colour planes:** `Planes::YCbCr { y, cb, cr }` instead
   of a tuple inside a tuple variant.
 - **`#[non_exhaustive]` on `BitDepth` and `Planes`**, so 10-bit, 4:2:2 or
-  4:4:4 support can be added later without another break.
+  YCbCr 4:4:4 support can be added later without another break. (Lossless
+  RGB had to be added in 0.1.6 as a separate `RgbImage` type because
+  `Planes` is exhaustive.)
+- **One input type for all formats.** 0.1.6 has `YCbCrImage` and `RgbImage`
+  and therefore parallel methods: `LessEncoder::new` / `new_rgb`, `encode` /
+  `encode_rgb`, `encode_annex_b_into` / `encode_rgb_annex_b_into` and
+  `H264Writer::write` / `write_rgb`. Replace them with one image type, e.g.
+  an enum with mono, YCbCr 4:2:0 and RGB variants (built by the validating
+  constructors above), so each operation has one method. Internally the
+  crate already works this way (the private `Frame` and `Format` enums).
 - **`BitDepth::num_bits(self) -> u32` as a `const fn`**, taking `self` (it is
   `Copy`) and returning the type the rest of the API uses.
 
@@ -81,6 +90,14 @@ pathscale fork (pathscale/ps-less-avc), where several of these came up.
 ## Writer and encoder
 
 - **`H264Writer::new(w) -> Self`.** It cannot fail, but returns `Result`.
+- **Encoder options, if they become necessary.** The VUI is fixed today:
+  full range, and for RGB the identity matrix with colour primaries and
+  transfer characteristics "unspecified" (as x264 writes for lossless RGB).
+  If callers need to declare known values (e.g. sRGB primaries and transfer
+  for a camera documented as sRGB), add a `#[non_exhaustive]` options struct
+  with `Default` and typed enums for Tables E-3 and E-4, taken by a new
+  constructor. That part is not breaking and can come in any 0.1.x; for 0.2,
+  consider making the options the only way to construct an encoder.
 
 ## SEI
 
