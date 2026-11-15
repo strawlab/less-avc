@@ -10,14 +10,18 @@
 #[cfg(feature = "backtrace")]
 use std::backtrace::Backtrace;
 
-use super::nal_unit::*;
-use super::*;
+use super::{
+    BitDepth, ChromaFormatIdc, Error, InitialNalUnits, MacroblockType, NalRefIdc, NalUnit,
+    NalUnitType, Planes, Pps, ProfileIdc, Result, SliceHeader, Sps, Vui, YCbCrImage, macroblock,
+    to_usize,
+};
 
-/// Convert input images [YCbCrImage] into H.264 NAL units [NalUnit].
+/// Convert input images [`YCbCrImage`] into H.264 NAL units [`NalUnit`].
 ///
 /// This high-level type brings together the steps of initiating an h.264
 /// encoding session with a sequence parameter set and a picture parameter set
 /// and then repeatedly appending pictures.
+#[derive(Debug)]
 pub struct LessEncoder {
     width: u32,
     height: u32,
@@ -31,35 +35,20 @@ impl LessEncoder {
     /// Initialize an encoder and encode first frame.
     ///
     /// The sequence parameter set and picture parameter set are inferred from
-    /// the input [YCbCrImage].
-    pub fn new(y4m_frame: &YCbCrImage) -> Result<(InitialNalUnits, Self)> {
+    /// the input [`YCbCrImage`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image size or format cannot be encoded or if the
+    /// image data do not match the declared size.
+    pub fn new(y4m_frame: &YCbCrImage<'_>) -> Result<(InitialNalUnits, Self)> {
         let width = y4m_frame.width;
         let height = y4m_frame.height;
 
         let bit_depth = y4m_frame.luma_bit_depth();
+        check_width_alignment(y4m_frame)?;
 
-        if let (Planes::YCbCr(_), BitDepth::Depth12, false) =
-            (&y4m_frame.planes, &bit_depth, width % 4 == 0)
-        {
-            return Err(Error::DataShapeProblem {
-                msg: "for bit depth 12 color, width must be divisible by 4",
-                #[cfg(feature = "backtrace")]
-                backtrace: Backtrace::capture(),
-            });
-        }
-
-        match (&y4m_frame.planes, &bit_depth, width % 2 == 0) {
-            (Planes::Mono(_), BitDepth::Depth8, false) | (_, _, true) => {}
-            (_, _, false) => {
-                return Err(Error::DataShapeProblem {
-                    msg: "width must be divisible by 2 (except mono8)",
-                    #[cfg(feature = "backtrace")]
-                    backtrace: Backtrace::capture(),
-                });
-            }
-        }
-
-        #[allow(non_snake_case)]
+        #[expect(non_snake_case, reason = "names follow the H.264 specification")]
         let (profile_idc, SubWidthC, SubHeightC) = match (&y4m_frame.planes, bit_depth) {
             (Planes::YCbCr(_), BitDepth::Depth8) => (ProfileIdc::baseline(), 2, 2),
             (Planes::Mono(_), BitDepth::Depth8) => (
@@ -100,7 +89,7 @@ impl LessEncoder {
             if (lpad * SubWidthC + width + rpad * SubWidthC != padded_width)
                 || (tpad * SubHeightC + bpad * SubHeightC + height != padded_height)
             {
-                return Err(crate::Error::UnsupportedImageSize {
+                return Err(Error::UnsupportedImageSize {
                     #[cfg(feature = "backtrace")]
                     backtrace: Backtrace::capture(),
                 });
@@ -133,8 +122,8 @@ impl LessEncoder {
             pps.to_rbsp(),
         );
 
-        let mbs_width = (pic_width_in_mbs_minus1 + 1).try_into().unwrap();
-        let mbs_height = (pic_height_in_map_units_minus1 + 1).try_into().unwrap();
+        let mbs_width = to_usize(pic_width_in_mbs_minus1 + 1);
+        let mbs_height = to_usize(pic_height_in_map_units_minus1 + 1);
 
         let mut self_ = Self {
             width,
@@ -154,8 +143,12 @@ impl LessEncoder {
         Ok((nal_units, self_))
     }
 
-    /// Encode a frame, converting an input image [YCbCrImage] into [NalUnit].
-    pub fn encode(&mut self, y4m_frame: &YCbCrImage) -> Result<NalUnit> {
+    /// Encode a frame, converting an input image [`YCbCrImage`] into [`NalUnit`].
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the image data do not match the declared size.
+    pub fn encode(&mut self, y4m_frame: &YCbCrImage<'_>) -> Result<NalUnit> {
         y4m_frame.check_sizes()?;
 
         debug_assert_eq!(self.width, y4m_frame.width);
@@ -208,5 +201,30 @@ impl LessEncoder {
             NalUnitType::CodedSliceOfAnIDRPicture,
             slice_data,
         ))
+    }
+}
+
+/// Check the width constraints that depend on the pixel format.
+fn check_width_alignment(y4m_frame: &YCbCrImage<'_>) -> Result<()> {
+    let width = y4m_frame.width;
+    let bit_depth = y4m_frame.luma_bit_depth();
+
+    if let (Planes::YCbCr(_), BitDepth::Depth12, false) =
+        (&y4m_frame.planes, &bit_depth, width.is_multiple_of(4))
+    {
+        return Err(Error::DataShapeProblem {
+            msg: "for bit depth 12 color, width must be divisible by 4",
+            #[cfg(feature = "backtrace")]
+            backtrace: Backtrace::capture(),
+        });
+    }
+
+    match (&y4m_frame.planes, &bit_depth, width.is_multiple_of(2)) {
+        (Planes::Mono(_), BitDepth::Depth8, false) | (_, _, true) => Ok(()),
+        (_, _, false) => Err(Error::DataShapeProblem {
+            msg: "width must be divisible by 2 (except mono8)",
+            #[cfg(feature = "backtrace")]
+            backtrace: Backtrace::capture(),
+        }),
     }
 }

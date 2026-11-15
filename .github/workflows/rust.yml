@@ -10,12 +10,36 @@ on:
     - cron: "25 23 * * 4"
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v3
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --no-self-update
+          rustup default stable
+      - name: Format
+        run: cargo fmt --all --check
+      - name: Clippy
+        run: cargo clippy --workspace --lib --tests --examples -- -D warnings
+      - name: Clippy (no_std)
+        run: cargo clippy -p less-avc --all-targets --no-default-features -- -D warnings
+      - name: Clippy (backtrace)
+        run: cargo clippy -p less-avc --all-targets --features backtrace -- -D warnings
+      - name: Docs
+        run: |
+          RUSTDOCFLAGS="-D warnings" cargo doc -p less-avc --no-deps
+          RUSTDOCFLAGS="-D warnings" cargo doc -p less-avc --no-deps --no-default-features
+
   test:
     strategy:
       fail-fast: false
       matrix:
         runs-on: [ubuntu-latest, windows-latest, macos-latest]
         toolchain:
+          # minimum supported rust version, keep in sync with Cargo.toml
+          - "1.100"
           - stable
           - nightly
     runs-on: ${{ matrix.runs-on }}
@@ -65,6 +89,7 @@ jobs:
       matrix:
         runs-on: [ubuntu-latest]
         toolchain:
+          - stable
           - nightly
     runs-on: ${{ matrix.runs-on }}
     steps:

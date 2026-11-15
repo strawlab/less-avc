@@ -1,7 +1,15 @@
+//! Test and benchmark helpers for the `less-avc` crate.
+#![expect(
+    missing_docs,
+    clippy::missing_errors_doc,
+    clippy::missing_panics_doc,
+    reason = "internal test helper crate, not published"
+)]
+
 use anyhow::{Context, Result};
 use less_avc::{
-    ycbcr_image::{DataPlane, Planes, YCbCrImage},
     BitDepth,
+    ycbcr_image::{DataPlane, Planes, YCbCrImage},
 };
 
 use tiff::decoder::Decoder as TiffDecoder;
@@ -15,6 +23,7 @@ pub enum PixFmt {
 }
 
 impl PixFmt {
+    #[must_use]
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::Mono8 => "mono8",
@@ -25,7 +34,7 @@ impl PixFmt {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct MyImagePlane {
     pub data: Vec<u8>,
     pub stride: usize,
@@ -33,26 +42,27 @@ pub struct MyImagePlane {
 }
 
 impl MyImagePlane {
-    pub fn new(data: Vec<u8>, stride: usize) -> Result<Self> {
-        Ok(Self {
+    #[must_use]
+    pub fn new(data: Vec<u8>, stride: usize) -> Self {
+        Self {
             data,
             stride,
             bit_depth: BitDepth::Depth8,
-        })
+        }
     }
-    fn new_bit_depth(data: Vec<u8>, stride: usize, bit_depth: BitDepth) -> Result<Self> {
-        Ok(Self {
+    fn new_bit_depth(data: Vec<u8>, stride: usize, bit_depth: BitDepth) -> Self {
+        Self {
             data,
             stride,
             bit_depth,
-        })
+        }
     }
     fn to_trimmed_y4m(&self, width: u32, height: u32) -> Result<Vec<u8>> {
         // src is often bigger then dest, so trim it.
         match self.bit_depth {
             BitDepth::Depth8 => {
-                let width: usize = width.try_into().unwrap();
-                let height: usize = height.try_into().unwrap();
+                let width = usize::try_from(width)?;
+                let height = usize::try_from(height)?;
                 let mut result = vec![0u8; width * height];
                 for (src_row, dest_row) in self
                     .data
@@ -64,11 +74,11 @@ impl MyImagePlane {
                 Ok(result)
             }
             BitDepth::Depth12 => {
-                let width: usize = width.try_into().unwrap();
-                if width % 2 != 0 {
+                let width = usize::try_from(width)?;
+                if !width.is_multiple_of(2) {
                     anyhow::bail!("luma or chroma plane width must be multiple of 2");
                 }
-                let height: usize = height.try_into().unwrap();
+                let height = usize::try_from(height)?;
                 let dest_stride = width * 2;
                 let mut result = vec![0u8; dest_stride * height];
                 for (src_row, dest_row) in self
@@ -86,37 +96,34 @@ impl MyImagePlane {
     }
 }
 
+/// Pack two 12-bit values into three bytes, big endian.
 #[inline]
-fn pack_to_12be(vals: &[u16]) -> [u8; 3] {
-    debug_assert_eq!(vals.len(), 2);
-    let v0 = vals[0];
-    let v1 = vals[1];
+fn pack_to_12be([v0, v1]: [u16; 2]) -> [u8; 3] {
     debug_assert_eq!(v0 & 0xF000, 0);
     debug_assert_eq!(v1 & 0xF000, 0);
+    let [v0_hi, v0_lo] = v0.to_be_bytes();
+    let [v1_hi, v1_lo] = v1.to_be_bytes();
     [
-        ((v0 & 0x0FF0) >> 4) as u8,
-        ((v0 & 0x000F) << 4) as u8 | ((v1 & 0x0F00) >> 8) as u8,
-        (v1 & 0x00FF) as u8,
+        (v0_hi << 4) | (v0_lo >> 4),
+        (v0_lo << 4) | (v1_hi & 0x0F),
+        v1_lo,
     ]
 }
 
+/// Unpack three bytes, big endian, into two 12-bit values.
 #[inline]
-fn unpack_12be(bytes: &[u8]) -> [u16; 2] {
-    debug_assert_eq!(bytes.len(), 3);
-    let b0 = bytes[0];
-    let b1 = bytes[1];
-    let b2 = bytes[2];
+fn unpack_12be([b0, b1, b2]: [u8; 3]) -> [u16; 2] {
     [
-        ((b0 as u16) << 4) | (((b1 & 0xF0) as u16) >> 4),
-        (((b1 & 0x0F) as u16) << 8) | (b2 as u16),
+        (u16::from(b0) << 4) | (u16::from(b1) >> 4),
+        (u16::from(b1 & 0x0F) << 8) | u16::from(b2),
     ]
 }
 
 #[test]
 fn test_pack_12be() {
     fn check_pack_12be(orig: [u16; 2]) {
-        let packed = pack_to_12be(&orig);
-        let unpacked = unpack_12be(&packed);
+        let packed = pack_to_12be(orig);
+        let unpacked = unpack_12be(packed);
         assert_eq!(orig, unpacked);
     }
     check_pack_12be([0x0123, 0x0FFF]);
@@ -128,10 +135,10 @@ fn test_pack_12be() {
 fn unpack12be_to_16le(packed: &[u8]) -> Vec<u8> {
     let dest_size = packed.len() / 3 * 4;
     let mut dest = Vec::with_capacity(dest_size);
-    let src_iter = packed.chunks_exact(3);
-    // debug_assert_eq!(src_iter.remainder().len(), 0);
+    let (src_iter, remainder) = packed.as_chunks::<3>();
+    debug_assert_eq!(remainder.len(), 0);
     for packed in src_iter {
-        let vals = unpack_12be(packed);
+        let vals = unpack_12be(*packed);
         let unpacked0 = vals[0].to_le_bytes();
         let unpacked1 = vals[1].to_le_bytes();
         dest.extend(unpacked0);
@@ -140,22 +147,22 @@ fn unpack12be_to_16le(packed: &[u8]) -> Vec<u8> {
     dest
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub enum MyPlanes {
     Mono(MyImagePlane),
     YCbCr((MyImagePlane, MyImagePlane, MyImagePlane)),
 }
 
 impl MyPlanes {
-    fn iter(&self) -> std::vec::IntoIter<&MyImagePlane> {
+    fn planes(&self) -> Vec<&MyImagePlane> {
         match self {
-            Self::Mono(yplane) => vec![yplane].into_iter(),
-            Self::YCbCr((y, u, v)) => vec![y, u, v].into_iter(),
+            Self::Mono(yplane) => vec![yplane],
+            Self::YCbCr((y, u, v)) => vec![y, u, v],
         }
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct MyYCbCrImage {
     pub planes: MyPlanes,
     pub width: u32,
@@ -164,30 +171,26 @@ pub struct MyYCbCrImage {
 }
 
 impl MyYCbCrImage {
-    pub fn new(planes: MyPlanes, width: u32, height: u32) -> Result<Self> {
-        Ok(Self {
+    #[must_use]
+    pub fn new(planes: MyPlanes, width: u32, height: u32) -> Self {
+        Self {
             planes,
             width,
             height,
             bit_depth: BitDepth::Depth8,
-        })
+        }
     }
 
-    fn new_bit_depth(
-        planes: MyPlanes,
-        width: u32,
-        height: u32,
-        bit_depth: BitDepth,
-    ) -> Result<Self> {
-        for plane in planes.iter() {
+    fn new_bit_depth(planes: MyPlanes, width: u32, height: u32, bit_depth: BitDepth) -> Self {
+        for plane in planes.planes() {
             assert_eq!(plane.bit_depth, bit_depth);
         }
-        Ok(Self {
+        Self {
             planes,
             width,
             height,
             bit_depth,
-        })
+        }
     }
 
     pub fn to_image(&self, base_path: &std::path::Path) -> Result<TiffDecoder<std::fs::File>> {
@@ -259,6 +262,7 @@ impl MyYCbCrImage {
 
         ffmpeg_to_frame(base_path, &output_name, tif_pix_fmt)
     }
+    #[must_use]
     pub fn view_luma(&self) -> DataPlane<'_> {
         let (data, stride) = match &self.planes {
             &MyPlanes::Mono(ref y_plane) | &MyPlanes::YCbCr((ref y_plane, _, _)) => {
@@ -268,9 +272,10 @@ impl MyYCbCrImage {
         DataPlane {
             data,
             stride,
-            bit_depth: less_avc::BitDepth::Depth8,
+            bit_depth: BitDepth::Depth8,
         }
     }
+    #[must_use]
     pub fn view(&self) -> YCbCrImage<'_> {
         let planes = match &self.planes {
             MyPlanes::Mono(y_plane) => Planes::Mono(DataPlane {
@@ -307,6 +312,7 @@ impl MyYCbCrImage {
     }
 }
 
+#[must_use]
 pub fn next_multiple(a: u32, b: u32) -> u32 {
     a.div_ceil(b) * b
 }
@@ -314,59 +320,62 @@ pub fn next_multiple(a: u32, b: u32) -> u32 {
 pub fn generate_image(fmt: &PixFmt, width: u32, height: u32) -> Result<MyYCbCrImage> {
     if (fmt == &PixFmt::Mono12) || (fmt == &PixFmt::Rgb12) {
         // luma
-        let stride_pixels = next_multiple(width, 16) as usize;
+        let stride_pixels = usize::try_from(next_multiple(width, 16))?;
         let stride = stride_pixels * 3 / 2; // space for 12 bits per pixel
 
-        let alloc_rows = next_multiple(height, 16) as usize;
+        let alloc_rows = usize::try_from(next_multiple(height, 16))?;
 
         let mut data = vec![0u8; stride * alloc_rows];
 
-        // calculate maximum value for 12 bit encoding
-        let max_value = (1 << 12) as f64 - 1.0;
-        let values_mono12: Vec<u16> = (0..width)
-            .map(|idx| ((idx as f64) * max_value / (width - 1) as f64) as u16)
-            .collect();
+        // horizontal gradient over the full 12 bit range
+        let values_mono12 = (0..width)
+            .map(|idx| u16::try_from(idx * 0x0FFF / (width - 1)))
+            .collect::<Result<Vec<u16>, _>>()?;
 
         let image_row_mono12: Vec<u8> = values_mono12
-            .chunks_exact(2)
-            .flat_map(pack_to_12be)
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .flat_map(|vals| pack_to_12be(*vals))
             .collect();
 
-        let valid_width = (width * 3 / 2) as usize;
+        let valid_width = usize::try_from(width * 3 / 2)?;
         debug_assert_eq!(valid_width, image_row_mono12.len());
 
-        for row in 0..height {
-            let start_idx: usize = row as usize * stride;
+        for row in 0..usize::try_from(height)? {
+            let start_idx = row * stride;
             let dest_row = &mut data[start_idx..(start_idx + valid_width)];
             dest_row.copy_from_slice(&image_row_mono12);
         }
 
-        let luma_plane = MyImagePlane::new_bit_depth(data, stride, BitDepth::Depth12)?;
+        let luma_plane = MyImagePlane::new_bit_depth(data, stride, BitDepth::Depth12);
         match fmt {
-            &PixFmt::Mono12 => {
-                return MyYCbCrImage::new_bit_depth(
+            PixFmt::Mono12 => {
+                return Ok(MyYCbCrImage::new_bit_depth(
                     MyPlanes::Mono(luma_plane),
                     width,
                     height,
                     BitDepth::Depth12,
-                );
+                ));
             }
-            &PixFmt::Rgb12 => {
+            PixFmt::Rgb12 => {
                 // chroma
-                let stride_pixels = next_multiple(width / 2, 8) as usize;
-                assert_eq!(stride_pixels % 2, 0);
+                let stride_pixels = usize::try_from(next_multiple(width / 2, 8))?;
+                assert!(stride_pixels.is_multiple_of(2));
                 let stride = stride_pixels * 3 / 2; // space for 12 bits per pixel
 
-                let alloc_rows = next_multiple(height / 2, 8) as usize;
+                let alloc_rows = usize::try_from(next_multiple(height / 2, 8))?;
                 let mut data = vec![0u8; stride * alloc_rows];
 
-                let valid_width_bytes = ((width / 2) * 3 / 2) as usize;
+                let valid_width_bytes = usize::try_from((width / 2) * 3 / 2)?;
 
-                let neutral_chroma12: Vec<u16> = vec![0x0800; width as usize / 2];
+                let neutral_chroma12: Vec<u16> = vec![0x0800; usize::try_from(width / 2)?];
 
                 let image_row_chroma12: Vec<u8> = neutral_chroma12
-                    .chunks_exact(2)
-                    .flat_map(pack_to_12be)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .flat_map(|vals| pack_to_12be(*vals))
                     .collect();
 
                 for row in 0..alloc_rows {
@@ -384,55 +393,56 @@ pub fn generate_image(fmt: &PixFmt, width: u32, height: u32) -> Result<MyYCbCrIm
                     dest_row[..image_row_chroma12.len()].copy_from_slice(&image_row_chroma12);
                 }
 
-                let chroma_plane = MyImagePlane::new_bit_depth(data, stride, BitDepth::Depth12)?;
+                let chroma_plane = MyImagePlane::new_bit_depth(data, stride, BitDepth::Depth12);
 
-                return MyYCbCrImage::new_bit_depth(
+                return Ok(MyYCbCrImage::new_bit_depth(
                     MyPlanes::YCbCr((luma_plane, chroma_plane.clone(), chroma_plane)),
                     width,
                     height,
                     BitDepth::Depth12,
-                );
+                ));
             }
-            fmt => {
+            fmt @ (PixFmt::Mono8 | PixFmt::Rgb8) => {
                 panic!("unexpected format '{fmt:?}'");
             }
         }
     }
 
     // luma (8 bit)
-    let stride = next_multiple(width, 16) as usize;
-    let alloc_rows = next_multiple(height, 16) as usize;
+    let stride = usize::try_from(next_multiple(width, 16))?;
+    let alloc_rows = usize::try_from(next_multiple(height, 16))?;
 
     let mut data = vec![0u8; stride * alloc_rows];
 
-    let max_value = (1 << 8) as f64 - 1.0; // 255.0 for 8 bit encoding
-    let image_row_mono8: Vec<u8> = (0..width)
-        .map(|idx| ((idx as f64) * max_value / (width - 1) as f64) as u8)
-        .collect();
+    // horizontal gradient over the full 8 bit range
+    let image_row_mono8 = (0..width)
+        .map(|idx| u8::try_from(idx * 0xFF / (width - 1)))
+        .collect::<Result<Vec<u8>, _>>()?;
 
-    for row in 0..height {
-        let start_idx: usize = row as usize * stride;
-        let dest_row = &mut data[start_idx..(start_idx + width as usize)];
+    let width_usize = usize::try_from(width)?;
+    for row in 0..usize::try_from(height)? {
+        let start_idx = row * stride;
+        let dest_row = &mut data[start_idx..(start_idx + width_usize)];
         dest_row.copy_from_slice(&image_row_mono8);
     }
 
-    let luma_plane = MyImagePlane::new(data, stride)?;
+    let luma_plane = MyImagePlane::new(data, stride);
     match fmt {
-        PixFmt::Mono8 => MyYCbCrImage::new(MyPlanes::Mono(luma_plane), width, height),
+        PixFmt::Mono8 => Ok(MyYCbCrImage::new(MyPlanes::Mono(luma_plane), width, height)),
         PixFmt::Rgb8 => {
             // chroma
-            let stride = next_multiple(width / 2, 8) as usize;
-            let alloc_rows = next_multiple(height / 2, 8) as usize;
+            let stride = usize::try_from(next_multiple(width / 2, 8))?;
+            let alloc_rows = usize::try_from(next_multiple(height / 2, 8))?;
             let data = vec![128u8; stride * alloc_rows];
-            let chroma_plane = MyImagePlane::new(data, stride)?;
+            let chroma_plane = MyImagePlane::new(data, stride);
 
-            MyYCbCrImage::new(
+            Ok(MyYCbCrImage::new(
                 MyPlanes::YCbCr((luma_plane, chroma_plane.clone(), chroma_plane)),
                 width,
                 height,
-            )
+            ))
         }
-        _ => {
+        PixFmt::Mono12 | PixFmt::Rgb12 => {
             panic!("unknown pix format '{fmt:?}'");
         }
     }
@@ -459,7 +469,7 @@ pub fn ffmpeg_to_frame(
         .args(&args)
         .current_dir(base_path)
         .output()
-        .with_context(|| format!("When running: ffmpeg {:?}", args))?;
+        .with_context(|| format!("When running: ffmpeg {args:?}"))?;
 
     if !output.status.success() {
         anyhow::bail!(
@@ -511,9 +521,7 @@ pub fn ffmpeg_to_frame(
 }
 
 fn fix_ffmpeg_vers(version_str: &str) -> Result<&str> {
-    let version_str = if let Some(v) = version_str.split("-").next() {
-        v
-    } else {
+    let Some(version_str) = version_str.split('-').next() else {
         anyhow::bail!("unknown version_str: {version_str:?}");
     };
     Ok(version_str)

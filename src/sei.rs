@@ -11,14 +11,18 @@ use alloc::{vec, vec::Vec};
 
 use super::RbspData;
 
-/// User data unregistered [SupplementalEnhancementInformation] message
+/// User data unregistered [`SupplementalEnhancementInformation`] message
 #[derive(Debug, PartialEq, Eq)]
 pub struct UserDataUnregistered {
+    /// UUID identifying the kind of user data (`uuid_iso_iec_11578`).
     pub uuid: [u8; 16],
+    /// The user data (`user_data_payload_byte`s).
     pub payload: Vec<u8>,
 }
 
 impl UserDataUnregistered {
+    /// Create a new user data unregistered message.
+    #[must_use]
     pub fn new(uuid: [u8; 16], payload: Vec<u8>) -> Self {
         Self { uuid, payload }
     }
@@ -39,6 +43,11 @@ pub enum SupplementalEnhancementInformation {
 
 impl SupplementalEnhancementInformation {
     /// Encode into raw byte sequence payload
+    #[must_use]
+    #[expect(
+        clippy::missing_panics_doc,
+        reason = "the size byte is reduced to at most 255 before conversion"
+    )]
     pub fn to_rbsp(&self) -> RbspData {
         let (payload_type, payload) = match &self {
             Self::UserDataUnregistered(udr) => (5u8, udr.to_sei_payload()),
@@ -52,7 +61,7 @@ impl SupplementalEnhancementInformation {
         let mut result = vec![0xff; num_ff_bytes + 2];
         let size_idx = result.len() - 1;
         result[0] = payload_type;
-        result[size_idx] = payload_size.try_into().unwrap();
+        result[size_idx] = u8::try_from(payload_size).expect("reduced to at most 255 above");
 
         result.extend(payload);
         result.push(0x80); // rbsp_trailing_bits

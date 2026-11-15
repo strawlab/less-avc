@@ -5,20 +5,18 @@
 // or http://opensource.org/licenses/MIT>, at your option. This file may not be
 // copied, modified, or distributed except according to those terms.
 
+//! Round trip through ffmpeg: encode with less-avc, decode with ffmpeg and
+//! compare against the input converted by ffmpeg without h264.
+
 use anyhow::Result;
 use tiff::decoder::DecodingResult;
 
-use testbench::*;
+use testbench::{PixFmt, ffmpeg_to_frame, generate_image};
 
 const ENV_VAR_NAME: &str = "LESSAVC_SAVE_TEST_H264";
 
 fn do_save_output() -> bool {
-    // Potentially do not delete temporary directory
-
-    match std::env::var_os(ENV_VAR_NAME) {
-        Some(v) => &v != "0",
-        None => false,
-    }
+    std::env::var_os(ENV_VAR_NAME).is_some_and(|v| v != "0")
 }
 
 const WIDTHS: &[u32] = &[14, 16, 638, 640];
@@ -26,64 +24,43 @@ const HEIGHTS: &[u32] = &[14, 16, 478, 480];
 
 #[test]
 fn test_roundtrip_ffmpeg_mono8_even_widths() -> Result<()> {
-    check_roundtrip_ffmpeg(PixFmt::Mono8, WIDTHS, HEIGHTS)?;
+    check_roundtrip_ffmpeg(&PixFmt::Mono8, WIDTHS, HEIGHTS)?;
     Ok(())
 }
 
 #[test]
 fn test_roundtrip_ffmpeg_mono12_even_widths() -> Result<()> {
-    check_roundtrip_ffmpeg(PixFmt::Mono12, WIDTHS, HEIGHTS)?;
+    check_roundtrip_ffmpeg(&PixFmt::Mono12, WIDTHS, HEIGHTS)?;
     Ok(())
 }
 
 #[test]
 fn test_roundtrip_ffmpeg_rgb8_even_widths() -> Result<()> {
-    check_roundtrip_ffmpeg(PixFmt::Rgb8, WIDTHS, HEIGHTS)?;
+    check_roundtrip_ffmpeg(&PixFmt::Rgb8, WIDTHS, HEIGHTS)?;
     Ok(())
 }
 
 #[test]
 fn test_roundtrip_ffmpeg_rgb12_div4_widths() -> Result<()> {
     // Width must be divisible by 4 in this case.
-    check_roundtrip_ffmpeg(PixFmt::Rgb12, &[12, 16, 636, 640], HEIGHTS)?;
+    check_roundtrip_ffmpeg(&PixFmt::Rgb12, &[12, 16, 636, 640], HEIGHTS)?;
     Ok(())
 }
 
 #[test]
 fn test_roundtrip_ffmpeg_rgb12_even_widths() -> Result<()> {
     // Width must be divisible by 4 in this case.
-    for width in WIDTHS.iter() {
-        for height in HEIGHTS.iter() {
-            let result = check_roundtrip_ffmpeg(PixFmt::Rgb12, &[*width], &[*height]);
-            if width % 4 == 0 {
-                assert!(result.is_ok());
+    for &width in WIDTHS {
+        for &height in HEIGHTS {
+            let result = check_roundtrip_ffmpeg(&PixFmt::Rgb12, &[width], &[height]);
+            if width.is_multiple_of(4) {
+                result?;
             } else {
-                match result {
-                    Err(anyhow_err) => {
-                        if let Some(e) = anyhow_err
-                            .chain()
-                            .next()
-                            .unwrap()
-                            .downcast_ref::<less_avc::Error>()
-                        {
-                            match e {
-                                less_avc::Error::DataShapeProblem {
-                                    msg: _,
-                                    #[cfg(feature = "backtrace")]
-                                        backtrace: _,
-                                } => {}
-                                other => {
-                                    panic!("unexpected error {other}");
-                                }
-                            }
-                        } else {
-                            panic!("should return DataShapeProblem");
-                        }
-                    }
-                    _other => {
-                        panic!("should return DataShapeProblem");
-                    }
-                }
+                let err = result.expect_err("should return DataShapeProblem");
+                std::assert_matches!(
+                    err.downcast_ref::<less_avc::Error>(),
+                    Some(less_avc::Error::DataShapeProblem { .. })
+                );
             }
         }
     }
@@ -93,14 +70,10 @@ fn test_roundtrip_ffmpeg_rgb12_even_widths() -> Result<()> {
 
 #[test]
 fn test_roundtrip_ffmpeg_mono8_odd_widths() -> Result<()> {
-    let pixfmt = PixFmt::Mono8;
-    let widths = [15];
-    let heights = [14];
-    check_roundtrip_ffmpeg(pixfmt, &widths[..], &heights[..])?;
-    Ok(())
+    check_roundtrip_ffmpeg(&PixFmt::Mono8, &[15], &[14])
 }
 
-fn check_roundtrip_ffmpeg(pixfmt: PixFmt, widths: &[u32], heights: &[u32]) -> Result<()> {
+fn check_roundtrip_ffmpeg(pixfmt: &PixFmt, widths: &[u32], heights: &[u32]) -> Result<()> {
     let tmpdir = tempfile::tempdir()?;
     let base_path = tmpdir.path().to_path_buf();
 
@@ -116,90 +89,82 @@ fn check_roundtrip_ffmpeg(pixfmt: PixFmt, widths: &[u32], heights: &[u32]) -> Re
         );
     }
 
-    let mut outputs = Vec::new();
-    for width in widths.iter() {
-        for height in heights.iter() {
-            outputs.push((pixfmt.clone(), *width, *height));
+    for &width in widths {
+        for &height in heights {
+            check_one(&base_path, pixfmt, width, height)?;
         }
     }
+    Ok(())
+}
 
-    for (pixfmt, width, height) in outputs.iter() {
-        let pixfmt_str = pixfmt.as_str();
-        let output_name = format!("test_less-avc_{}_{}x{}.h264", pixfmt_str, width, height);
-        let full_output_name = base_path.join(&output_name);
+fn check_one(base_path: &std::path::Path, pixfmt: &PixFmt, width: u32, height: u32) -> Result<()> {
+    let pixfmt_str = pixfmt.as_str();
+    let output_name = format!("test_less-avc_{pixfmt_str}_{width}x{height}.h264");
+    let full_output_name = base_path.join(&output_name);
 
-        println!("** {output_name}: h264 output from less-avc");
+    println!("** {output_name}: h264 output from less-avc");
 
-        let input_yuv = {
-            let out_fd = std::fs::File::create(&full_output_name)?;
-            let mut my_h264_writer = less_avc::H264Writer::new(out_fd)?;
+    let input_yuv = {
+        let out_fd = std::fs::File::create(&full_output_name)?;
+        let mut my_h264_writer = less_avc::H264Writer::new(out_fd)?;
 
-            let input_yuv = generate_image(pixfmt, *width, *height)?;
-            let frame_view = input_yuv.view();
-            my_h264_writer.write(&frame_view)?;
-            input_yuv
-        };
+        let input_yuv = generate_image(pixfmt, width, height)?;
+        let frame_view = input_yuv.view();
+        my_h264_writer.write(&frame_view)?;
+        input_yuv
+    };
 
-        let tif_pix_fmt = match &pixfmt {
-            PixFmt::Mono12 => "gray12",
-            PixFmt::Rgb12 => "rgb48",
-            PixFmt::Mono8 => "gray8",
-            PixFmt::Rgb8 => "rgb24",
-        };
+    let tif_pix_fmt = match pixfmt {
+        PixFmt::Mono12 => "gray12",
+        PixFmt::Rgb12 => "rgb48",
+        PixFmt::Mono8 => "gray8",
+        PixFmt::Rgb8 => "rgb24",
+    };
 
-        let mut input_image_decoder = input_yuv.to_image(&base_path)?;
-        let mut decoder = ffmpeg_to_frame(&base_path, &output_name, tif_pix_fmt)?;
+    let mut input_image_decoder = input_yuv.to_image(base_path)?;
+    let mut decoder = ffmpeg_to_frame(base_path, &output_name, tif_pix_fmt)?;
 
-        let (decoded_width, decoded_height) = decoder.dimensions()?;
+    let (decoded_width, decoded_height) = decoder.dimensions()?;
 
-        assert_eq!(decoded_width, *width);
-        assert_eq!(decoded_height, *height);
+    assert_eq!(decoded_width, width);
+    assert_eq!(decoded_height, height);
 
-        match &pixfmt {
-            PixFmt::Mono12 | PixFmt::Rgb12 => {
-                // TODO: assert colorspace etc.
-                let input_image = input_image_decoder.read_image()?;
-                let colortype = input_image_decoder.colortype()?;
-                let vals_12bit = if let DecodingResult::U16(vals) = input_image {
-                    vals
-                } else {
-                    panic!()
-                };
-                let ffmpeg_image = decoder.read_image()?;
-                let from_ffmpeg_16bit = if let DecodingResult::U16(vals) = ffmpeg_image {
-                    vals
-                } else {
-                    panic!()
-                };
-                if pixfmt_str == "mono12" {
-                    assert_eq!(colortype, tiff::ColorType::Gray(16));
-                } else {
-                    assert_eq!(pixfmt_str, "rgb12");
-                    assert_eq!(colortype, tiff::ColorType::RGB(16));
-                }
-                println!("left: (raw) -> y4m --(ffmpeg)--> tiff");
-                println!("right: (raw) -> less-avc --(ffmpeg)--> tiff");
-                assert_eq!(vals_12bit, from_ffmpeg_16bit);
+    match pixfmt {
+        PixFmt::Mono12 | PixFmt::Rgb12 => {
+            // TODO: assert colorspace etc.
+            let input_image = input_image_decoder.read_image()?;
+            let colortype = input_image_decoder.colortype()?;
+            let DecodingResult::U16(vals_12bit) = input_image else {
+                panic!("expected 16 bit data")
+            };
+            let ffmpeg_image = decoder.read_image()?;
+            let DecodingResult::U16(from_ffmpeg_16bit) = ffmpeg_image else {
+                panic!("expected 16 bit data")
+            };
+            if pixfmt_str == "mono12" {
+                assert_eq!(colortype, tiff::ColorType::Gray(16));
+            } else {
+                assert_eq!(pixfmt_str, "rgb12");
+                assert_eq!(colortype, tiff::ColorType::RGB(16));
             }
-            PixFmt::Mono8 | PixFmt::Rgb8 => {
-                let input_image = input_image_decoder.read_image()?;
-                let input_vals = if let DecodingResult::U8(vals) = input_image {
-                    vals
-                } else {
-                    panic!()
-                };
-                let ffmpeg_image = decoder.read_image()?;
-                let output_vals = if let DecodingResult::U8(vals) = ffmpeg_image {
-                    vals
-                } else {
-                    panic!()
-                };
-                assert_eq!(input_image_decoder.colortype()?, decoder.colortype()?);
-                assert_eq!(input_vals.len(), output_vals.len());
-                println!("left: (raw) -> y4m -> tiff");
-                println!("right: (raw) -> h264 -> tiff");
-                assert_eq!(input_vals, output_vals);
-            }
+            println!("left: (raw) -> y4m --(ffmpeg)--> tiff");
+            println!("right: (raw) -> less-avc --(ffmpeg)--> tiff");
+            assert_eq!(vals_12bit, from_ffmpeg_16bit);
+        }
+        PixFmt::Mono8 | PixFmt::Rgb8 => {
+            let input_image = input_image_decoder.read_image()?;
+            let DecodingResult::U8(input_vals) = input_image else {
+                panic!("expected 8 bit data")
+            };
+            let ffmpeg_image = decoder.read_image()?;
+            let DecodingResult::U8(output_vals) = ffmpeg_image else {
+                panic!("expected 8 bit data")
+            };
+            assert_eq!(input_image_decoder.colortype()?, decoder.colortype()?);
+            assert_eq!(input_vals.len(), output_vals.len());
+            println!("left: (raw) -> y4m -> tiff");
+            println!("right: (raw) -> h264 -> tiff");
+            assert_eq!(input_vals, output_vals);
         }
     }
 

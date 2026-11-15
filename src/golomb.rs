@@ -9,49 +9,32 @@
 
 use bitvec::prelude::{BitVec, Msb0};
 
-#[inline]
-fn num_bits(mut x: u32) -> u8 {
-    if x == 0 {
-        return 1;
-    }
-    let mut value = 0;
-    while x != 0 {
-        x >>= 1;
-        value += 1;
-    }
-    value
-}
-
-#[test]
-fn test_num_bits() {
-    for x in 0..100000 {
-        let nbits1 = format!("{:b}", x).len();
-        let nbits2 = num_bits(x);
-        assert_eq!(nbits1, nbits2 as usize);
-    }
-}
-
 /// Exponential-Golomb coding, for unsigned numbers.
 ///
-/// See https://en.wikipedia.org/wiki/Exponential-Golomb_coding
+/// This is `ue(v)` of H.264 section 9.1. See also
+/// <https://en.wikipedia.org/wiki/Exponential-Golomb_coding>.
+///
+/// # Panics
+///
+/// Panics if `x == u32::MAX`, whose codeword would need 32 leading zero bits.
 #[inline]
 fn bv_exp_golomb(bv: &mut BitVec<u8, Msb0>, x: u32) {
-    let v = x + 1;
-    let nbits = num_bits(v);
+    let v = x.strict_add(1);
+    let nbits = v.bit_width();
 
-    let nbits_m_1 = nbits - 1;
-    bv.extend((0..nbits_m_1).map(|_| false));
-
-    for i in 0..nbits {
-        let shift = nbits - 1 - i;
-        let mask = 1u32 << shift;
-        bv.push(v & mask != 0);
+    // leading zeros
+    for _ in 1..nbits {
+        bv.push(false);
+    }
+    // `v` itself, most significant bit (always 1) first
+    for shift in (0..nbits).rev() {
+        bv.push(v & (1 << shift) != 0);
     }
 }
 
 #[test]
 fn test_exp_goloumb() {
-    fn exp_golomb(x: u32) -> Vec<bool> {
+    fn exp_golomb(x: u32) -> std::vec::Vec<bool> {
         let mut bv = BitVec::new();
         bv_exp_golomb(&mut bv, x);
         let mut result = vec![];
@@ -81,18 +64,23 @@ fn test_exp_goloumb() {
 
 /// Exponential-Golomb coding, with extension to negative numbers
 ///
-/// See https://en.wikipedia.org/wiki/Exponential-Golomb_coding
+/// This is `se(v)` of H.264 section 9.1.1 (Table 9-3). See also
+/// <https://en.wikipedia.org/wiki/Exponential-Golomb_coding>.
+///
+/// # Panics
+///
+/// Panics if `x == i32::MIN`, whose code number does not fit in `u32`.
 #[inline]
 fn bv_signed_exp_golomb(bv: &mut BitVec<u8, Msb0>, x: i32) {
-    // this implementation is not very efficient.
-    let code = if x > 0 { 2 * x - 1 } else { -2 * x };
-    let code: u32 = code.try_into().unwrap();
+    let doubled = x.unsigned_abs().strict_mul(2);
+    // positive k maps to 2k - 1, non-positive k to -2k
+    let code = if x > 0 { doubled - 1 } else { doubled };
     bv_exp_golomb(bv, code);
 }
 
 #[test]
 fn test_signed_exp_goloumb() {
-    fn signed_exp_golomb(x: i32) -> Vec<bool> {
+    fn signed_exp_golomb(x: i32) -> std::vec::Vec<bool> {
         let mut bv = BitVec::new();
         bv_signed_exp_golomb(&mut bv, x);
         let mut result = vec![];
@@ -120,6 +108,46 @@ fn test_signed_exp_goloumb() {
     );
 }
 
+#[cfg(test)]
+fn bits_to_string(bv: &BitVec<u8, Msb0>) -> std::string::String {
+    bv.iter().map(|b| if *b { '1' } else { '0' }).collect()
+}
+
+#[test]
+fn test_exp_golomb_matches_reference() {
+    // Reference construction: write `x + 1` in binary, prefixed by one fewer
+    // zero than it has digits.
+    for x in 0u32..100_000 {
+        let v = std::format!("{:b}", x + 1);
+        let expected = std::format!("{}{v}", "0".repeat(v.len() - 1));
+        let mut bv = BitVec::new();
+        bv_exp_golomb(&mut bv, x);
+        assert_eq!(bits_to_string(&bv), expected, "x = {x}");
+    }
+}
+
+#[test]
+fn test_exp_golomb_range_limits() {
+    // Largest codeword: 31 leading zeros then 32 one bits.
+    let mut bv = BitVec::new();
+    bv_exp_golomb(&mut bv, u32::MAX - 1);
+    assert_eq!(bits_to_string(&bv), "0".repeat(31) + &"1".repeat(32));
+
+    // i32::MIN + 1 maps to code number 2^32 - 2, the largest that fits.
+    let mut bv_signed = BitVec::new();
+    bv_signed_exp_golomb(&mut bv_signed, i32::MIN + 1);
+    assert_eq!(bv_signed, bv);
+
+    let mut bv = BitVec::new();
+    bv_signed_exp_golomb(&mut bv, i32::MAX);
+    assert_eq!(bv.len(), 63);
+
+    assert!(std::panic::catch_unwind(|| bv_exp_golomb(&mut BitVec::new(), u32::MAX)).is_err());
+    assert!(
+        std::panic::catch_unwind(|| bv_signed_exp_golomb(&mut BitVec::new(), i32::MIN)).is_err()
+    );
+}
+
 pub(crate) trait BitVecGolomb {
     fn extend_exp_golomb(&mut self, value: u32);
     fn extend_signed_exp_golomb(&mut self, value: i32);
@@ -127,9 +155,9 @@ pub(crate) trait BitVecGolomb {
 
 impl BitVecGolomb for BitVec<u8, Msb0> {
     fn extend_exp_golomb(&mut self, value: u32) {
-        bv_exp_golomb(self, value)
+        bv_exp_golomb(self, value);
     }
     fn extend_signed_exp_golomb(&mut self, value: i32) {
-        bv_signed_exp_golomb(self, value)
+        bv_signed_exp_golomb(self, value);
     }
 }

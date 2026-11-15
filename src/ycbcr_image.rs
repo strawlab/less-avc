@@ -7,7 +7,12 @@
 
 //! Data representations for YCbCr image data
 
-use super::*;
+use core::fmt;
+
+#[cfg(feature = "backtrace")]
+use std::backtrace::Backtrace;
+
+use super::{BitDepth, Error, Result, next_multiple, to_usize};
 
 /// An image in YCbCr format
 ///
@@ -16,6 +21,7 @@ use super::*;
 ///
 /// The luma stride must be evenly divisible by 16 and the luma data size must
 /// have an integer multiple of 16 rows. For chroma, this number is 8.
+#[derive(Debug)]
 pub struct YCbCrImage<'a> {
     /// The data planes for the image
     pub planes: Planes<'a>,
@@ -28,17 +34,17 @@ pub struct YCbCrImage<'a> {
 impl YCbCrImage<'_> {
     pub(crate) fn luma_bit_depth(&self) -> BitDepth {
         match &self.planes {
-            Planes::Mono(y) => y.bit_depth,
-            Planes::YCbCr((y, _, _)) => y.bit_depth,
+            Planes::Mono(y) | Planes::YCbCr((y, _, _)) => y.bit_depth,
         }
     }
 }
 
-/// The data plane(s) within an [YCbCrImage].
+/// The data plane(s) within an [`YCbCrImage`].
+#[derive(Debug)]
 pub enum Planes<'a> {
-    //// Luminance only (monochrome) data.
+    /// Luminance only (monochrome) data.
     Mono(DataPlane<'a>),
-    //// Luminance and chrominance data.
+    /// Luminance and chrominance data.
     YCbCr((DataPlane<'a>, DataPlane<'a>, DataPlane<'a>)),
 }
 
@@ -52,6 +58,17 @@ pub struct DataPlane<'a> {
     pub stride: usize,
     /// The bit depth of the image data
     pub bit_depth: BitDepth,
+}
+
+impl fmt::Debug for DataPlane<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Do not dump the (potentially large) image data.
+        f.debug_struct("DataPlane")
+            .field("data.len()", &self.data.len())
+            .field("stride", &self.stride)
+            .field("bit_depth", &self.bit_depth)
+            .finish()
+    }
 }
 
 impl YCbCrImage<'_> {
@@ -82,7 +99,7 @@ impl DataPlane<'_> {
         };
         // Check width
         if self.stride
-            < next_multiple(width, mb_sz) as usize * width_factor_num / width_factor_denom
+            < to_usize(next_multiple(width, mb_sz)) * width_factor_num / width_factor_denom
         {
             return Err(Error::DataShapeProblem {
                 msg: "stride too small",
@@ -92,7 +109,7 @@ impl DataPlane<'_> {
         }
         // check height
         let num_rows = self.data.len().div_ceil(self.stride);
-        if num_rows < next_multiple(height, mb_sz).try_into().unwrap() {
+        if num_rows < to_usize(next_multiple(height, mb_sz)) {
             return Err(Error::DataShapeProblem {
                 msg: "number of rows too small",
                 #[cfg(feature = "backtrace")]

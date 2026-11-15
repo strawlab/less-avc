@@ -9,7 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Require rust 1.73
+- Require rust 1.100 and use the 2024 edition.
+
+### Added
+
+- `Error` implements `core::error::Error`, also without the `std` feature.
+- `Debug` implementations for all public types.
+
+### Fixed
+
+- The `backtrace` feature builds on stable rust and enables `std`.
+- Out-of-range Exp-Golomb values panic in release builds instead of silently
+  producing a wrong codeword.
+- Documentation of `NalUnit::to_nal_unit` (the NAL unit header is included).
 
 ## [0.1.5] - 2023-08-29
 

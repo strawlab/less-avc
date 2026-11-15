@@ -2,12 +2,12 @@
 name = "less-avc"
 description = "less Advanced Video Coding (H.264) encoding"
 version = "0.1.5"
-edition = "2021"
+edition = "2024"
 authors = ["Andrew Straw <strawman@astraw.com>"]
 license = "MIT/Apache-2.0"
 categories = ["multimedia::video"]
 repository = "https://github.com/strawlab/less-avc"
-rust-version = "1.73"
+rust-version = "1.100"
 
 [dependencies]
 bitvec = { version = "1.0.1", default-features = false, features = ["alloc"] }
@@ -19,9 +19,34 @@ h264-reader = "0.7.0"
 [features]
 default = ["std"]
 
-backtrace = []
+backtrace = ["std"]
 std = []
 
-[workspace]
+[lints]
+workspace = true
 
+[workspace]
+resolver = "3"
 members = ["testbench"]
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[workspace.lints.cargo]
+unused_dependencies = "warn"
+
+[workspace.lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+as_conversions = "warn"
+dbg_macro = "warn"
+todo = "warn"
+unwrap_used = "warn"
+# Cb/Cr and similar spec names are intentionally alike.
+similar_names = "allow"
