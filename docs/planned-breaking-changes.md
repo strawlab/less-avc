@@ -57,6 +57,10 @@ pathscale fork (pathscale/ps-less-avc), where several of these came up.
   buffer size bound of review P9 holds for any input.) With a public
   `Vec<u8>`, any caller can create such an RBSP. Construct it only inside the
   crate, or check the trailing bits in a fallible constructor.
+- **Derive `Copy` for `NalRefIdc` and `NalUnitType`.** They are plain
+  field-less enums. cargo-semver-checks counts adding `Copy` as breaking
+  (closures then capture by reference instead of by move), so 0.1.6 derives
+  only `Clone`.
 - **`InitialNalUnits::IntoIter = core::array::IntoIter<NalUnit, 3>`**
   instead of `alloc::vec::IntoIter`, so iterating does not allocate.
 - **Fallible serialization (review P10): probably not needed.** The
