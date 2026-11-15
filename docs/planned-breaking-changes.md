@@ -13,13 +13,15 @@ pathscale fork (pathscale/ps-less-avc), where several of these came up.
   breaking change, which is what blocks a proper fix for the items below.
 - **Replace `DataShapeProblem { msg: &'static str }` with a matchable reason**,
   e.g. `DataShapeProblem { reason: ShapeProblem }` with variants such as
-  `StrideTooSmall`, `TooFewRows`, `WidthNotEven`, `WidthNotMultipleOf4`,
-  `MixedBitDepths` and `FrameChanged`. Callers can then react to a specific
+  `ZeroSize`, `StrideTooSmall`, `DataTooShort`, `WidthNotEven`,
+  `WidthNotMultipleOf4`, `MixedBitDepths` and `FrameChanged` (today's
+  messages, as of 0.1.6). Callers can then react to a specific
   problem without comparing strings.
-- **Split `UnsupportedImageSize`.** Today it covers odd crop sizes, and its
-  `Display` text ("even width and height required") is wrong for anything else
-  it might cover (oversized frames, allocation failure; review P8/P10). Use
-  separate variants such as `OddCrop`, `TooLarge` and `AllocationFailed`.
+- **Split `UnsupportedImageSize`.** Since 0.1.6 it covers two unrelated
+  causes: an odd color height (which 4:2:0 cropping cannot express) and a
+  width or height above `LessEncoder::MAX_DIMENSION` (review P8). Use
+  separate variants such as `OddCrop` and `TooLarge` (and `AllocationFailed`,
+  if fallible allocation is ever added; see "NAL units").
 - **Remove `UnsupportedFormat`.** It is never constructed.
 - **Revisit `InconsistentState`.** After the writer rewrite (review P1) it
   only means "an earlier write failed with an I/O error". Rename it to say so
@@ -49,17 +51,28 @@ pathscale fork (pathscale/ps-less-avc), where several of these came up.
 ## NAL units
 
 - **Make `RbspData::data` private.** An RBSP must end in
-  `rbsp_trailing_bits` (H.264 7.3.2.11). The emulation-prevention buffer bound
-  (review P9) relies on the last byte never being `0x00`. With a public
-  `Vec<u8>`, any caller can break that invariant. Construct it only inside the
+  `rbsp_trailing_bits` (H.264 7.3.2.11), which also means its last byte is
+  never `0x00`. If it were, 7.4.1 would require a trailing `0x03`, which the
+  EBSP conversion does not append, so the NAL unit would not conform. (The
+  buffer size bound of review P9 holds for any input.) With a public
+  `Vec<u8>`, any caller can create such an RBSP. Construct it only inside the
   crate, or check the trailing bits in a fallible constructor.
 - **`InitialNalUnits::IntoIter = core::array::IntoIter<NalUnit, 3>`**
   instead of `alloc::vec::IntoIter`, so iterating does not allocate.
-- **Fallible serialization (review P10)**, if wanted for wasm or no_std
-  users: `NalUnit::to_annex_b_data` and `to_nal_unit` return
-  `Result<Vec<u8>, Error>` and report `AllocationFailed`. Adding `try_*`
-  variants alone would not break anything, but only makes sense once the error
-  variant above exists.
+- **Fallible serialization (review P10): probably not needed.** The
+  non-breaking part is done in 0.1.6: `NalUnit::write_annex_b` /
+  `write_nal_unit` and `LessEncoder::encode_annex_b_into` append to a
+  caller-provided `Vec`, and `max_annex_b_len` / `max_nal_unit_len` say how
+  much capacity to obtain (e.g. with `Vec::try_reserve`). With that, callers
+  control the large per-frame allocations. What remains infallible:
+  `LessEncoder::new` (SPS, PPS, the first picture and the encoder's scratch
+  buffer), `encode` (by design), and the encoder's scratch buffer growing on
+  the first `encode_annex_b_into`. Only if someone needs those to be fallible
+  too: add `try_` variants returning `AllocationFailed` (which needs the
+  `#[non_exhaustive]` change above).
+- **Consider making the buffer-reusing methods primary**, e.g. renaming
+  `encode_annex_b_into` to `encode` and the allocating variants to
+  `encode_to_vec` / `to_vec`, once there's experience with the new API.
 
 ## Writer and encoder
 
