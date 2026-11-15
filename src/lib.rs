@@ -185,11 +185,6 @@ const fn to_usize(x: u32) -> usize {
     x as usize
 }
 
-#[inline]
-fn next_multiple(a: u32, b: u32) -> u32 {
-    a.div_ceil(b) * b
-}
-
 // H.264 definitions ------------------
 
 #[derive(Debug, PartialEq, Eq)]
@@ -678,46 +673,82 @@ fn test_macroblock_header() {
     }
 }
 
+/// Append one `block` x `block` sample block of `plane` to `dest`.
+///
+/// `width` and `height` are the visible size of the plane in samples. Samples
+/// beyond them (which the SPS crops away) are filled by replicating the last
+/// visible column and row, so only the visible image is read from `plane`.
+///
+/// `BLOCK` and `TWELVE_BIT` are const parameters so that the copies of whole
+/// rows, by far the most common case, have a constant length.
 #[inline]
-fn copy_to_macroblock_8bit(
-    mbs_row: usize,
-    mbs_col: usize,
-    src_plane: &DataPlane<'_>,
+fn copy_block<const BLOCK: usize, const TWELVE_BIT: bool>(
+    plane: &DataPlane<'_>,
+    (width, height): (usize, usize),
+    (mbs_row, mbs_col): (usize, usize),
     dest: &mut Vec<u8>,
-    dest_sz: usize,
 ) {
-    // `dest_sz` will be 16 when copying luma block and 8 when copying 4:2:0
-    // chroma block.
-    let src_data = src_plane.data;
-    let src_stride = src_plane.stride;
-    for src_row in (mbs_row * dest_sz)..((mbs_row + 1) * dest_sz) {
-        // This copies beyond end of source pixel data but still within source
-        // buffer.
-        let row_chunk = &src_data[src_row * src_stride..(src_row + 1) * src_stride];
-        let chunk = &row_chunk[mbs_col * dest_sz..(mbs_col + 1) * dest_sz];
-        dest.extend(chunk);
+    debug_assert_eq!(TWELVE_BIT, plane.bit_depth == BitDepth::Depth12);
+    // For 12 bits, two samples are packed into three bytes. `x0`, `BLOCK` and
+    // the visible width are all even, so whole sample pairs are copied.
+    let to_bytes = |samples: usize| {
+        if TWELVE_BIT { samples * 3 / 2 } else { samples }
+    };
+    let block = BLOCK;
+    let x0 = mbs_col * block;
+    let y0 = mbs_row * block;
+    debug_assert!(
+        x0 < width && y0 < height,
+        "block starts in the visible image"
+    );
+    let visible_cols = (width - x0).min(block);
+    let visible_rows = (height - y0).min(block);
+    let start_x = to_bytes(x0);
+    let copy_len = to_bytes(visible_cols);
+    let rows = (y0..y0 + visible_rows).map(|y| {
+        let row_start = y * plane.stride + start_x;
+        &plane.data[row_start..row_start + copy_len]
+    });
+    if visible_cols == block {
+        let block_row_bytes = to_bytes(BLOCK);
+        for y in y0..y0 + visible_rows {
+            let row_start = y * plane.stride + start_x;
+            dest.extend_from_slice(&plane.data[row_start..row_start + block_row_bytes]);
+        }
+    } else {
+        for src in rows {
+            dest.extend_from_slice(src);
+            extend_with_last_sample(dest, src, plane.bit_depth, block - visible_cols);
+        }
+    }
+    // Bottom padding: repeat the last (already right-padded) row.
+    let block_row_bytes = to_bytes(block);
+    for _ in visible_rows..block {
+        dest.extend_from_within(dest.len() - block_row_bytes..);
     }
 }
 
-#[inline]
-fn copy_to_macroblock_12bit(
-    mbs_row: usize,
-    mbs_col: usize,
-    src_plane: &DataPlane<'_>,
-    dest: &mut Vec<u8>,
-    dest_sz: usize,
-) {
-    // `dest_sz` will be 24 when copying luma block and 12 when copying 4:2:0
-    // chroma block.
-    let src_data = src_plane.data;
-    let src_stride = src_plane.stride;
-    let src_sz = dest_sz / 3 * 2;
-    for src_row in (mbs_row * src_sz)..((mbs_row + 1) * src_sz) {
-        // This copies beyond end of source pixel data but still within source
-        // buffer.
-        let row_chunk = &src_data[src_row * src_stride..(src_row + 1) * src_stride];
-        let chunk = &row_chunk[mbs_col * dest_sz..(mbs_col + 1) * dest_sz];
-        dest.extend(chunk);
+/// Append `count` copies of the last sample in `row` to `dest`.
+fn extend_with_last_sample(dest: &mut Vec<u8>, row: &[u8], bit_depth: BitDepth, count: usize) {
+    match bit_depth {
+        BitDepth::Depth8 => {
+            let last = *row.last().expect("visible row is not empty");
+            dest.extend(core::iter::repeat_n(last, count));
+        }
+        BitDepth::Depth12 => {
+            // A group [b0, b1, b2] holds the samples b0:b1_hi and b1_lo:b2.
+            // Pack the second (last) sample twice.
+            let [_, b1, b2] = *row
+                .as_chunks::<3>()
+                .0
+                .last()
+                .expect("visible row is not empty");
+            let hi = b1 & 0x0F;
+            let pair = [(hi << 4) | (b2 >> 4), (b2 << 4) | hi, b2];
+            for _ in 0..count / 2 {
+                dest.extend_from_slice(&pair);
+            }
+        }
     }
 }
 
@@ -735,13 +766,16 @@ fn macroblock(
             .extend(MacroblockType::I_PCM.as_encoded_macroblock_header());
     }
 
+    let luma_size = (to_usize(y4m_frame.width), to_usize(y4m_frame.height));
+    let position = (mbs_row, mbs_col);
+
     match &y4m_frame.planes {
         Planes::Mono(y_plane) | Planes::YCbCr((y_plane, _, _)) => match y_plane.bit_depth {
             BitDepth::Depth8 => {
-                copy_to_macroblock_8bit(mbs_row, mbs_col, y_plane, &mut result.data, 16);
+                copy_block::<16, false>(y_plane, luma_size, position, &mut result.data);
             }
             BitDepth::Depth12 => {
-                copy_to_macroblock_12bit(mbs_row, mbs_col, y_plane, &mut result.data, 24);
+                copy_block::<16, true>(y_plane, luma_size, position, &mut result.data);
             }
         },
     }
@@ -757,18 +791,15 @@ fn macroblock(
             result.data.extend(vec![128u8; 2 * 8 * 8]);
         }
         Planes::YCbCr((_, u_plane, v_plane)) => {
-            debug_assert_eq!(
-                u_plane.bit_depth, v_plane.bit_depth,
-                "checked in check_sizes"
-            );
+            let chroma_size = (luma_size.0 / 2, luma_size.1 / 2);
             match u_plane.bit_depth {
                 BitDepth::Depth8 => {
-                    copy_to_macroblock_8bit(mbs_row, mbs_col, u_plane, &mut result.data, 8);
-                    copy_to_macroblock_8bit(mbs_row, mbs_col, v_plane, &mut result.data, 8);
+                    copy_block::<8, false>(u_plane, chroma_size, position, &mut result.data);
+                    copy_block::<8, false>(v_plane, chroma_size, position, &mut result.data);
                 }
                 BitDepth::Depth12 => {
-                    copy_to_macroblock_12bit(mbs_row, mbs_col, u_plane, &mut result.data, 12);
-                    copy_to_macroblock_12bit(mbs_row, mbs_col, v_plane, &mut result.data, 12);
+                    copy_block::<8, true>(u_plane, chroma_size, position, &mut result.data);
+                    copy_block::<8, true>(v_plane, chroma_size, position, &mut result.data);
                 }
             }
         }
@@ -813,15 +844,6 @@ mod tests {
         nal::{Nal, RefNal, pps::PicParameterSet, sps::SeqParameterSet},
         rbsp::BitReader,
     };
-
-    #[test]
-    fn test_next_multiple() {
-        assert_eq!(next_multiple(10, 16), 16);
-        assert_eq!(next_multiple(11, 16), 16);
-        assert_eq!(next_multiple(15, 16), 16);
-        assert_eq!(next_multiple(16, 16), 16);
-        assert_eq!(next_multiple(17, 16), 32);
-    }
 
     #[test]
     fn test_encode() {

@@ -114,6 +114,16 @@ fn check_one(base_path: &std::path::Path, pixfmt: &PixFmt, width: u32, height: u
         input_yuv
     };
 
+    // The same image without padding in its buffers must give the same bytes.
+    {
+        let mut tight_writer = less_avc::H264Writer::new(Vec::new())?;
+        tight_writer.write(&input_yuv.to_tight().view())?;
+        assert!(
+            tight_writer.into_inner() == std::fs::read(&full_output_name)?,
+            "tight buffers changed the output"
+        );
+    }
+
     let tif_pix_fmt = match pixfmt {
         PixFmt::Mono12 => "gray12",
         PixFmt::Rgb12 => "rgb48",

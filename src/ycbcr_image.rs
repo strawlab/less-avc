@@ -12,15 +12,18 @@ use core::fmt;
 #[cfg(feature = "backtrace")]
 use std::backtrace::Backtrace;
 
-use super::{BitDepth, Error, LessEncoder, Result, next_multiple, to_usize};
+use super::{BitDepth, Error, LessEncoder, Result, to_usize};
 
 /// An image in YCbCr format
 ///
 /// This references data stored elsewhere and provides only minimal metadata to
 /// describe the actual image data.
 ///
-/// The luma stride must be evenly divisible by 16 and the luma data size must
-/// have an integer multiple of 16 rows. For chroma, this number is 8.
+/// The planes need to hold only the visible image: `width` by `height` luma
+/// samples and, for color, `width / 2` by `height / 2` samples of each chroma
+/// plane (4:2:0). H.264 codes whole macroblocks; the encoder fills the area
+/// beyond the visible image by replicating the last column and row, and never
+/// reads data outside the visible image.
 #[derive(Debug)]
 pub struct YCbCrImage<'a> {
     /// The data planes for the image
@@ -51,10 +54,15 @@ pub enum Planes<'a> {
 /// Data for a single plane (luminance or chrominance) of an image.
 ///
 /// The actual data are stored elsewhere and this provides metadata.
+///
+/// Row `y` starts at byte `y * stride`. With 8 bits, each sample is one byte.
+/// With 12 bits, two samples are packed into three bytes, big endian. The data
+/// must extend at least to the end of the last visible sample of the last row;
+/// anything beyond that is ignored.
 pub struct DataPlane<'a> {
     /// The image data
     pub data: &'a [u8],
-    /// The row stride of the image data
+    /// The row stride of the image data, in bytes
     pub stride: usize,
     /// The bit depth of the image data
     pub bit_depth: BitDepth,
@@ -83,6 +91,9 @@ impl YCbCrImage<'_> {
             #[cfg(feature = "backtrace")]
             backtrace: Backtrace::capture(),
         };
+        if self.width == 0 || self.height == 0 {
+            return Err(shape_problem("width and height must be non-zero"));
+        }
         if self.width > LessEncoder::MAX_DIMENSION || self.height > LessEncoder::MAX_DIMENSION {
             return Err(Error::UnsupportedImageSize {
                 #[cfg(feature = "backtrace")]
@@ -126,7 +137,7 @@ impl YCbCrImage<'_> {
 
         match &self.planes {
             Planes::Mono(y_plane) | Planes::YCbCr((y_plane, _, _)) => {
-                y_plane.check_sizes(self.width, self.height, 16)?;
+                y_plane.check_sizes(self.width, self.height)?;
             }
         }
 
@@ -134,7 +145,7 @@ impl YCbCrImage<'_> {
             Planes::Mono(_) => {}
             Planes::YCbCr((_, cb_plane, cr_plane)) => {
                 for chroma_plane in [cb_plane, cr_plane] {
-                    chroma_plane.check_sizes(self.width / 2, self.height / 2, 8)?;
+                    chroma_plane.check_sizes(self.width / 2, self.height / 2)?;
                 }
             }
         }
@@ -143,31 +154,32 @@ impl YCbCrImage<'_> {
 }
 
 impl DataPlane<'_> {
-    pub(crate) fn check_sizes(&self, width: u32, height: u32, mb_sz: u32) -> Result<()> {
-        let (width_factor_num, width_factor_denom) = match self.bit_depth {
-            BitDepth::Depth8 => (1, 1),
-            BitDepth::Depth12 => (3, 2),
+    /// Check that the data cover `width` by `height` samples.
+    ///
+    /// `width` and `height` are non-zero and at most
+    /// [`LessEncoder::MAX_DIMENSION`].
+    pub(crate) fn check_sizes(&self, width: u32, height: u32) -> Result<()> {
+        let shape_problem = |msg| Error::DataShapeProblem {
+            msg,
+            #[cfg(feature = "backtrace")]
+            backtrace: Backtrace::capture(),
         };
-        // Check width
-        if self.stride
-            < to_usize(next_multiple(width, mb_sz)) * width_factor_num / width_factor_denom
-        {
-            return Err(Error::DataShapeProblem {
-                msg: "stride too small",
-                #[cfg(feature = "backtrace")]
-                backtrace: Backtrace::capture(),
-            });
+        let row_bytes = match self.bit_depth {
+            BitDepth::Depth8 => to_usize(width),
+            BitDepth::Depth12 => to_usize(width) * 3 / 2,
+        };
+        if self.stride < row_bytes {
+            return Err(shape_problem("stride too small"));
         }
-        // check height
-        let num_rows = self.data.len().div_ceil(self.stride);
-        if num_rows < to_usize(next_multiple(height, mb_sz)) {
-            return Err(Error::DataShapeProblem {
-                msg: "number of rows too small",
-                #[cfg(feature = "backtrace")]
-                backtrace: Backtrace::capture(),
-            });
+        // The stride is caller-supplied, so this can overflow; if it does, no
+        // buffer can be long enough.
+        let required = self
+            .stride
+            .checked_mul(to_usize(height) - 1)
+            .and_then(|n| n.checked_add(row_bytes));
+        if required.is_none_or(|required| self.data.len() < required) {
+            return Err(shape_problem("data too short"));
         }
-
         Ok(())
     }
 }

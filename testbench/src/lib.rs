@@ -275,6 +275,39 @@ impl MyYCbCrImage {
             bit_depth: BitDepth::Depth8,
         }
     }
+    /// A copy without any padding: each row holds exactly the visible
+    /// samples and there are no extra rows.
+    #[must_use]
+    pub fn to_tight(&self) -> Self {
+        let tight = |plane: &MyImagePlane, width: u32, height: u32| {
+            let width = usize::try_from(width).expect("u32 fits in usize");
+            let row_bytes = match plane.bit_depth {
+                BitDepth::Depth8 => width,
+                BitDepth::Depth12 => width * 3 / 2,
+            };
+            let data = plane
+                .data
+                .chunks(plane.stride)
+                .take(usize::try_from(height).expect("u32 fits in usize"))
+                .flat_map(|row| &row[..row_bytes])
+                .copied()
+                .collect();
+            MyImagePlane::new_bit_depth(data, row_bytes, plane.bit_depth)
+        };
+        let planes = match &self.planes {
+            MyPlanes::Mono(y) => MyPlanes::Mono(tight(y, self.width, self.height)),
+            MyPlanes::YCbCr((y, cb, cr)) => MyPlanes::YCbCr((
+                tight(y, self.width, self.height),
+                tight(cb, self.width / 2, self.height / 2),
+                tight(cr, self.width / 2, self.height / 2),
+            )),
+        };
+        Self {
+            planes,
+            ..self.clone()
+        }
+    }
+
     #[must_use]
     pub fn view(&self) -> YCbCrImage<'_> {
         let planes = match &self.planes {

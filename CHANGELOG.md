@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Require rust 1.100 and use the 2024 edition.
+- Image planes need to hold only the visible image: rows no longer need to
+  be padded to whole macroblocks (16 luma, 8 chroma samples) and the last row
+  may end right after its last visible sample. Padded buffers are still
+  accepted. The padding is encoded by replicating the last visible column and
+  row instead of being copied from the caller's buffer.
 
 ### Added
 
@@ -37,6 +42,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   rejected with `Error::DataShapeProblem`.
 - Widths or heights near `u32::MAX` overflowed during size computations
   (panicking, or wrapping in release builds).
+- Whatever the caller's buffers held beyond the visible image was copied into
+  the stream (hidden only by the SPS cropping), which could leak data.
+- A zero width or height panicked; it is now `Error::DataShapeProblem`.
+- A buffer whose last row was shorter than the stride panicked.
 - The `backtrace` feature builds on stable rust and enables `std`.
 - Out-of-range Exp-Golomb values panic in release builds instead of silently
   producing a wrong codeword.
