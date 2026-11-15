@@ -7,7 +7,7 @@
 
 //! Associates an encoder with a writer to allow writing encoded frames.
 
-use super::{Error, LessEncoder, Result, Scratch, YCbCrImage};
+use super::{Error, Frame, LessEncoder, Result, RgbImage, Scratch, YCbCrImage};
 use std::io::Write;
 
 /// Write images to an [`std::io::Write`] implementation in `.h264` file format.
@@ -60,6 +60,22 @@ impl<W: Write> H264Writer<W> {
     /// Returns an error if the frame cannot be encoded (the writer stays
     /// usable) or writing fails (the writer becomes unusable).
     pub fn write(&mut self, frame: &YCbCrImage<'_>) -> Result<()> {
+        self.write_frame(Frame::YCbCr(frame))
+    }
+
+    /// Encode and write an RGB frame; see [`LessEncoder::new_rgb`].
+    ///
+    /// A writer takes either only RGB frames or only [`YCbCrImage`]s, as
+    /// determined by the first frame.
+    ///
+    /// # Errors
+    ///
+    /// As for [`Self::write`].
+    pub fn write_rgb(&mut self, frame: &RgbImage<'_>) -> Result<()> {
+        self.write_frame(Frame::Rgb(frame))
+    }
+
+    fn write_frame(&mut self, frame: Frame<'_, '_>) -> Result<()> {
         if self.failed {
             return Err(Error::InconsistentState {
                 #[cfg(feature = "backtrace")]
@@ -71,10 +87,10 @@ impl<W: Write> H264Writer<W> {
         let buf = &mut self.buf.0;
         buf.clear();
         let new_encoder = if let Some(encoder) = &mut self.encoder {
-            encoder.encode_annex_b_into(frame, buf)?;
+            encoder.encode_frame_annex_b_into(frame, buf)?;
             None
         } else {
-            let (initial, encoder) = LessEncoder::new(frame)?;
+            let (initial, encoder) = LessEncoder::new_frame(frame)?;
             for nal_unit in initial {
                 nal_unit.write_annex_b(buf);
             }

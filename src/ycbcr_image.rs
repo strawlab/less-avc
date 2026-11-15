@@ -80,10 +80,6 @@ impl fmt::Debug for DataPlane<'_> {
 }
 
 impl YCbCrImage<'_> {
-    pub(crate) fn is_monochrome(&self) -> bool {
-        matches!(self.planes, Planes::Mono(_))
-    }
-
     /// Check size and format constraints that do not depend on the data.
     fn check_format(&self) -> Result<()> {
         let shape_problem = |msg| Error::DataShapeProblem {
@@ -91,15 +87,7 @@ impl YCbCrImage<'_> {
             #[cfg(feature = "backtrace")]
             backtrace: Backtrace::capture(),
         };
-        if self.width == 0 || self.height == 0 {
-            return Err(shape_problem("width and height must be non-zero"));
-        }
-        if self.width > LessEncoder::MAX_DIMENSION || self.height > LessEncoder::MAX_DIMENSION {
-            return Err(Error::UnsupportedImageSize {
-                #[cfg(feature = "backtrace")]
-                backtrace: Backtrace::capture(),
-            });
-        }
+        check_dimensions(self.width, self.height)?;
         match &self.planes {
             Planes::Mono(y) => {
                 // Two 12 bit samples are packed into three bytes.
@@ -159,27 +147,52 @@ impl DataPlane<'_> {
     /// `width` and `height` are non-zero and at most
     /// [`LessEncoder::MAX_DIMENSION`].
     pub(crate) fn check_sizes(&self, width: u32, height: u32) -> Result<()> {
-        let shape_problem = |msg| Error::DataShapeProblem {
-            msg,
-            #[cfg(feature = "backtrace")]
-            backtrace: Backtrace::capture(),
-        };
         let row_bytes = match self.bit_depth {
             BitDepth::Depth8 => to_usize(width),
             BitDepth::Depth12 => to_usize(width) * 3 / 2,
         };
-        if self.stride < row_bytes {
-            return Err(shape_problem("stride too small"));
-        }
-        // The stride is caller-supplied, so this can overflow; if it does, no
-        // buffer can be long enough.
-        let required = self
-            .stride
-            .checked_mul(to_usize(height) - 1)
-            .and_then(|n| n.checked_add(row_bytes));
-        if required.is_none_or(|required| self.data.len() < required) {
-            return Err(shape_problem("data too short"));
-        }
-        Ok(())
+        check_buffer(self.data, self.stride, row_bytes, height)
     }
+}
+
+/// Check that an image size is non-zero and at most
+/// [`LessEncoder::MAX_DIMENSION`].
+pub(crate) fn check_dimensions(width: u32, height: u32) -> Result<()> {
+    if width == 0 || height == 0 {
+        return Err(Error::DataShapeProblem {
+            msg: "width and height must be non-zero",
+            #[cfg(feature = "backtrace")]
+            backtrace: Backtrace::capture(),
+        });
+    }
+    if width > LessEncoder::MAX_DIMENSION || height > LessEncoder::MAX_DIMENSION {
+        return Err(Error::UnsupportedImageSize {
+            #[cfg(feature = "backtrace")]
+            backtrace: Backtrace::capture(),
+        });
+    }
+    Ok(())
+}
+
+/// Check that `data`, with rows `stride` bytes apart, holds `rows` (at least
+/// one) rows of `row_bytes` bytes. The last row may end right after its
+/// `row_bytes`.
+pub(crate) fn check_buffer(data: &[u8], stride: usize, row_bytes: usize, rows: u32) -> Result<()> {
+    let shape_problem = |msg| Error::DataShapeProblem {
+        msg,
+        #[cfg(feature = "backtrace")]
+        backtrace: Backtrace::capture(),
+    };
+    if stride < row_bytes {
+        return Err(shape_problem("stride too small"));
+    }
+    // The stride is caller-supplied, so this can overflow; if it does, no
+    // buffer can be long enough.
+    let required = stride
+        .checked_mul(to_usize(rows) - 1)
+        .and_then(|n| n.checked_add(row_bytes));
+    if required.is_none_or(|required| data.len() < required) {
+        return Err(shape_problem("data too short"));
+    }
+    Ok(())
 }

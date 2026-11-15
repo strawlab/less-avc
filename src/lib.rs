@@ -41,6 +41,9 @@ use golomb::BitVecGolomb;
 pub mod ycbcr_image;
 use ycbcr_image::{DataPlane, Planes, YCbCrImage};
 
+pub mod rgb_image;
+use rgb_image::RgbImage;
+
 pub mod nal_unit;
 use nal_unit::{InitialNalUnits, NalRefIdc, NalUnit, NalUnitType};
 
@@ -213,6 +216,68 @@ struct Vui {
     /// If false, the signal is "studio swing".
     full_range: bool,
     video_format: VideoFormat,
+    colour_description: Option<ColourDescription>,
+}
+
+/// `colour_primaries` (H.264 Table E-3). Only the values written by this crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ColourPrimaries {
+    Unspecified,
+}
+
+/// `transfer_characteristics` (H.264 Table E-4). Only the values written by
+/// this crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TransferCharacteristics {
+    Unspecified,
+}
+
+/// `matrix_coefficients` (H.264 Table E-5). Only the values written by this
+/// crate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MatrixCoefficients {
+    /// "GBR": the luma plane holds G, Cb holds B and Cr holds R, without
+    /// conversion. Allowed only for 4:4:4 with equal luma and chroma bit
+    /// depths (H.264 E.2.1).
+    Identity,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct ColourDescription {
+    colour_primaries: ColourPrimaries,
+    transfer_characteristics: TransferCharacteristics,
+    matrix_coefficients: MatrixCoefficients,
+}
+
+impl ColourDescription {
+    /// Values as written by x264 for lossless RGB: RGB stored unconverted,
+    /// with primaries and transfer function unknown to the encoder.
+    fn identity_rgb() -> Self {
+        Self {
+            colour_primaries: ColourPrimaries::Unspecified,
+            transfer_characteristics: TransferCharacteristics::Unspecified,
+            matrix_coefficients: MatrixCoefficients::Identity,
+        }
+    }
+
+    fn append_to_rbsp(&self, bv: &mut BitVec<u8, Msb0>) {
+        let colour_primaries: u8 = match self.colour_primaries {
+            ColourPrimaries::Unspecified => 2,
+        };
+        let transfer_characteristics: u8 = match self.transfer_characteristics {
+            TransferCharacteristics::Unspecified => 2,
+        };
+        let matrix_coefficients: u8 = match self.matrix_coefficients {
+            MatrixCoefficients::Identity => 0,
+        };
+        for value in [
+            colour_primaries,
+            transfer_characteristics,
+            matrix_coefficients,
+        ] {
+            bv.extend_from_raw_slice(&[value]);
+        }
+    }
 }
 
 impl Vui {
@@ -220,6 +285,17 @@ impl Vui {
         Self {
             full_range,
             video_format: VideoFormat::Unspecified,
+            colour_description: None,
+        }
+    }
+
+    /// For RGB stored as 4:4:4 with the identity matrix. Full range is
+    /// essential: with limited range, decoders would rescale the values.
+    fn identity_rgb() -> Self {
+        Self {
+            full_range: true,
+            video_format: VideoFormat::Unspecified,
+            colour_description: Some(ColourDescription::identity_rgb()),
         }
     }
 
@@ -251,8 +327,13 @@ impl Vui {
         // video_full_range_flag
         bv.push(self.full_range);
 
-        // colour_description_present_flag 0
-        bv.push(false);
+        // colour_description_present_flag
+        if let Some(colour_description) = &self.colour_description {
+            bv.push(true);
+            colour_description.append_to_rbsp(bv);
+        } else {
+            bv.push(false);
+        }
 
         // chroma_loc_info_present_flag 0
         bv.push(false);
@@ -327,7 +408,8 @@ impl ProfileIdc {
                 }
                 let bit_depth = match chroma_format_idc {
                     ChromaFormatIdc::Monochrome(bit_depth)
-                    | ChromaFormatIdc::Chroma420(bit_depth) => bit_depth,
+                    | ChromaFormatIdc::Chroma420(bit_depth)
+                    | ChromaFormatIdc::Chroma444(bit_depth) => bit_depth,
                 };
 
                 let bit_depth_luma_minus8 = bit_depth.num_bits() - 8;
@@ -350,10 +432,8 @@ enum ChromaFormatIdc {
     // Theoretically, luma and chroma could have different bit depths, but
     // ffmpeg does not support this and thus it is difficult to test.
     Chroma420(BitDepth),
-    // // Enabling these would require handling SubWidthC and SubHeightC not 2:
-    // Chroma422,
-    // Chroma444,
-    // // separate planes would be handled separately.
+    /// 4:4:4 without separate colour planes.
+    Chroma444(BitDepth),
 }
 
 impl ChromaFormatIdc {
@@ -361,8 +441,7 @@ impl ChromaFormatIdc {
         match self {
             Self::Monochrome(_) => 0,
             Self::Chroma420(_) => 1,
-            // Self::Chroma422 => 2,
-            // Self::Chroma444 => 3,
+            Self::Chroma444(_) => 3,
         }
     }
 }
@@ -787,20 +866,86 @@ fn extend_with_last_sample(dest: &mut Vec<u8>, row: &[u8], bit_depth: BitDepth, 
     }
 }
 
+/// The pixel format of an encoding session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Format {
+    /// Luma only (4:0:0).
+    Mono(BitDepth),
+    /// YCbCr 4:2:0.
+    YCbCr420(BitDepth),
+    /// 8 bit RGB, coded as 4:4:4 with the identity matrix.
+    Rgb8,
+}
+
+impl Format {
+    /// Bytes of PCM sample data in one macroblock.
+    fn macroblock_bytes(self) -> usize {
+        match self {
+            Self::Mono(BitDepth::Depth8) => 256,
+            Self::Mono(BitDepth::Depth12) | Self::YCbCr420(BitDepth::Depth8) => 384,
+            Self::YCbCr420(BitDepth::Depth12) => 576,
+            Self::Rgb8 => 3 * 256,
+        }
+    }
+}
+
+/// An input frame of any supported kind.
+#[derive(Debug, Clone, Copy)]
+enum Frame<'f, 'a> {
+    YCbCr(&'f YCbCrImage<'a>),
+    Rgb(&'f RgbImage<'a>),
+}
+
+impl Frame<'_, '_> {
+    fn width(self) -> u32 {
+        match self {
+            Self::YCbCr(image) => image.width,
+            Self::Rgb(image) => image.width,
+        }
+    }
+
+    fn height(self) -> u32 {
+        match self {
+            Self::YCbCr(image) => image.height,
+            Self::Rgb(image) => image.height,
+        }
+    }
+
+    fn format(self) -> Format {
+        match self {
+            Self::YCbCr(image) => match image.planes {
+                Planes::Mono(_) => Format::Mono(image.luma_bit_depth()),
+                Planes::YCbCr(_) => Format::YCbCr420(image.luma_bit_depth()),
+            },
+            Self::Rgb(_) => Format::Rgb8,
+        }
+    }
+
+    fn check_sizes(self) -> Result<()> {
+        match self {
+            Self::YCbCr(image) => image.check_sizes(),
+            Self::Rgb(image) => image.check_sizes(),
+        }
+    }
+}
+
+/// Append macroblock (`mbs_row`, `mbs_col`) of `frame` to `dest` as `I_PCM`.
 #[inline]
-fn macroblock(
-    mbs_row: usize,
-    mbs_col: usize,
-    dest: &mut Vec<u8>,
-    y4m_frame: &YCbCrImage<'_>,
-    luma_only: bool,
-) {
+fn macroblock(mbs_row: usize, mbs_col: usize, dest: &mut Vec<u8>, frame: Frame<'_, '_>) {
     if !(mbs_row == 0 && mbs_col == 0) {
         dest.extend_from_slice(MacroblockType::I_PCM.as_encoded_macroblock_header());
     }
 
-    let luma_size = (to_usize(y4m_frame.width), to_usize(y4m_frame.height));
+    let luma_size = (to_usize(frame.width()), to_usize(frame.height()));
     let position = (mbs_row, mbs_col);
+
+    let y4m_frame = match frame {
+        Frame::YCbCr(y4m_frame) => y4m_frame,
+        Frame::Rgb(image) => {
+            copy_rgb_macroblock(image, luma_size, position, dest);
+            return;
+        }
+    };
 
     match &y4m_frame.planes {
         Planes::Mono(y_plane) | Planes::YCbCr((y_plane, _, _)) => match y_plane.bit_depth {
@@ -813,29 +958,66 @@ fn macroblock(
         },
     }
 
-    if luma_only {
-        return;
-    }
-
-    match &y4m_frame.planes {
-        Planes::Mono(y_plane) => {
-            assert_eq!(y_plane.bit_depth, BitDepth::Depth8);
-            // 2 macroblocks of chrominance at 8x8 each
-            dest.extend(vec![128u8; 2 * 8 * 8]);
-        }
-        Planes::YCbCr((_, u_plane, v_plane)) => {
-            let chroma_size = (luma_size.0 / 2, luma_size.1 / 2);
-            match u_plane.bit_depth {
-                BitDepth::Depth8 => {
-                    copy_block::<8, false>(u_plane, chroma_size, position, dest);
-                    copy_block::<8, false>(v_plane, chroma_size, position, dest);
-                }
-                BitDepth::Depth12 => {
-                    copy_block::<8, true>(u_plane, chroma_size, position, dest);
-                    copy_block::<8, true>(v_plane, chroma_size, position, dest);
-                }
+    if let Planes::YCbCr((_, u_plane, v_plane)) = &y4m_frame.planes {
+        let chroma_size = (luma_size.0 / 2, luma_size.1 / 2);
+        match u_plane.bit_depth {
+            BitDepth::Depth8 => {
+                copy_block::<8, false>(u_plane, chroma_size, position, dest);
+                copy_block::<8, false>(v_plane, chroma_size, position, dest);
+            }
+            BitDepth::Depth12 => {
+                copy_block::<8, true>(u_plane, chroma_size, position, dest);
+                copy_block::<8, true>(v_plane, chroma_size, position, dest);
             }
         }
+    }
+}
+
+/// Append one 16 x 16 macroblock of an interleaved RGB image to `dest` as
+/// three blocks: G, then B, then R, since with the identity matrix (H.264
+/// Table E-5) luma holds G, Cb holds B and Cr holds R. As in [`copy_block`],
+/// the last visible column and row are replicated into the padding.
+#[inline]
+fn copy_rgb_macroblock(
+    image: &RgbImage<'_>,
+    (width, height): (usize, usize),
+    (mbs_row, mbs_col): (usize, usize),
+    dest: &mut Vec<u8>,
+) {
+    const BLOCK: usize = 16;
+    let x0 = mbs_col * BLOCK;
+    let y0 = mbs_row * BLOCK;
+    debug_assert!(
+        x0 < width && y0 < height,
+        "block starts in the visible image"
+    );
+    let visible_cols = (width - x0).min(BLOCK);
+    let visible_rows = (height - y0).min(BLOCK);
+
+    // De-interleave in one pass over the input.
+    let mut green = [[0u8; BLOCK]; BLOCK];
+    let mut blue = [[0u8; BLOCK]; BLOCK];
+    let mut red = [[0u8; BLOCK]; BLOCK];
+    for row in 0..visible_rows {
+        let row_start = (y0 + row) * image.stride + 3 * x0;
+        let (pixels, _) = image.data[row_start..row_start + 3 * visible_cols].as_chunks::<3>();
+        if let Ok(pixels) = <&[[u8; 3]; BLOCK]>::try_from(pixels) {
+            // Interior block: fixed size, so this vectorizes.
+            for (col, &[r, g, b]) in pixels.iter().enumerate() {
+                (red[row][col], green[row][col], blue[row][col]) = (r, g, b);
+            }
+        } else {
+            for col in 0..BLOCK {
+                let [r, g, b] = pixels[col.min(visible_cols - 1)];
+                (red[row][col], green[row][col], blue[row][col]) = (r, g, b);
+            }
+        }
+    }
+    for plane in [&mut green, &mut blue, &mut red] {
+        for row in visible_rows..BLOCK {
+            plane[row] = plane[visible_rows - 1];
+        }
+        dest.extend_from_slice(plane.as_flattened());
     }
 }
 

@@ -180,3 +180,77 @@ fn check_one(base_path: &std::path::Path, pixfmt: &PixFmt, width: u32, height: u
 
     Ok(())
 }
+
+/// RGB888 input must come back bit-exactly from ffmpeg, which must see a
+/// 4:4:4 GBR (identity matrix), full range stream.
+#[test]
+fn test_roundtrip_ffmpeg_rgb888() -> Result<()> {
+    let tmpdir = tempfile::tempdir()?;
+    let base_path = tmpdir.path();
+    for (width, height) in [(1, 1), (15, 14), (16, 16), (17, 19), (638, 478), (640, 480)] {
+        let (w, h) = (usize::try_from(width)?, usize::try_from(height)?);
+        // A pattern that differs per channel and covers 0..=255.
+        let pixels: Vec<u8> = (0..w * h * 3)
+            .map(|i| u8::try_from((i * 7 + i / (3 * w) * 13 + (i % 3) * 85) % 256))
+            .collect::<std::result::Result<_, _>>()?;
+        // Rows with slack, filled with junk, to check that it is ignored.
+        let stride = w * 3 + 5;
+        let mut data = vec![0xA5; stride * h];
+        for (y, row) in pixels.chunks_exact(w * 3).enumerate() {
+            data[y * stride..y * stride + w * 3].copy_from_slice(row);
+        }
+        let image = less_avc::rgb_image::RgbImage {
+            data: &data,
+            stride,
+            width,
+            height,
+        };
+
+        let name = format!("test_less-avc_rgb888_{width}x{height}");
+        let h264 = base_path.join(format!("{name}.h264"));
+        let mut writer = less_avc::H264Writer::new(std::fs::File::create(&h264)?)?;
+        writer.write_rgb(&image)?;
+        writer.write_rgb(&image)?;
+        drop(writer);
+
+        let probe = std::process::Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "v:0", "-show_entries"])
+            .arg("stream=profile,pix_fmt,color_space,color_range,width,height")
+            .args(["-of", "default=nw=1"])
+            .arg(&h264)
+            .output()?;
+        anyhow::ensure!(probe.status.success(), "ffprobe failed: {probe:?}");
+        let probe = String::from_utf8(probe.stdout)?;
+        for expected in [
+            "profile=High 4:4:4 Predictive",
+            "pix_fmt=gbrp",
+            "color_space=gbr",
+            "color_range=pc",
+            &format!("width={width}"),
+            &format!("height={height}"),
+        ] {
+            anyhow::ensure!(
+                probe.lines().any(|line| line == expected),
+                "{name}: expected {expected:?} in\n{probe}"
+            );
+        }
+
+        let decoded = base_path.join(format!("{name}.rgb"));
+        let status = std::process::Command::new("ffmpeg")
+            .args(["-loglevel", "error", "-y", "-i"])
+            .arg(&h264)
+            .args(["-f", "rawvideo", "-pix_fmt", "rgb24"])
+            .arg(&decoded)
+            .status()?;
+        anyhow::ensure!(status.success(), "ffmpeg failed for {name}");
+        let decoded = std::fs::read(&decoded)?;
+        anyhow::ensure!(
+            decoded.len() == 2 * pixels.len(),
+            "{name}: expected two frames"
+        );
+        for (i, frame) in decoded.chunks_exact(pixels.len()).enumerate() {
+            anyhow::ensure!(frame == pixels, "{name}: frame {i} differs");
+        }
+    }
+    Ok(())
+}
