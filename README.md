@@ -86,7 +86,8 @@ RUSTFLAGS='-C target-cpu=native' cargo bench
 
 ## License
 
-Copyright 2022-2023 Andrew D. Straw.
+Copyright the less-avc authors: Andrew D. Straw and the contributors
+recorded in the version control history.
 
 Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
 http://www.apache.org/licenses/LICENSE-2.0> or the MIT license <LICENSE-MIT or
