@@ -17,8 +17,6 @@
 //! and 12 in monochrome and YCbCr colorspaces are supported. Tests ensure that
 //! data is losslessly encoded.
 #![no_std]
-#![cfg_attr(feature = "backtrace", feature(error_generic_member_access))]
-#![deny(unsafe_code)]
 
 // Non-test code only uses `core` and `alloc` (plus `std` behind the "std"
 // feature), so the no_std build is checked even when "std" is enabled. Tests
@@ -41,10 +39,10 @@ mod golomb;
 use golomb::BitVecGolomb;
 
 pub mod ycbcr_image;
-use ycbcr_image::*;
+use ycbcr_image::{DataPlane, Planes, YCbCrImage};
 
 pub mod nal_unit;
-use nal_unit::*;
+use nal_unit::{InitialNalUnits, NalRefIdc, NalUnit, NalUnitType};
 
 pub mod sei;
 
@@ -61,26 +59,38 @@ pub use encoder::LessEncoder;
 /// An H.264 encoding error.
 #[derive(Debug)]
 pub enum Error {
+    /// The image data are inconsistent with the declared size or format.
     DataShapeProblem {
+        /// Description of the problem.
         msg: &'static str,
+        /// Where the error was created.
         #[cfg(feature = "backtrace")]
         backtrace: Backtrace,
     },
+    /// The pixel format is not supported.
     UnsupportedFormat {
+        /// Where the error was created.
         #[cfg(feature = "backtrace")]
         backtrace: Backtrace,
     },
+    /// The image size cannot be encoded.
     UnsupportedImageSize {
+        /// Where the error was created.
         #[cfg(feature = "backtrace")]
         backtrace: Backtrace,
     },
+    /// Internal error: the encoder is in an unexpected state.
     InconsistentState {
+        /// Where the error was created.
         #[cfg(feature = "backtrace")]
         backtrace: Backtrace,
     },
+    /// Writing the encoded data failed.
     #[cfg(feature = "std")]
     IoError {
+        /// The underlying I/O error.
         source: std::io::Error,
+        /// Where the error was created.
         #[cfg(feature = "backtrace")]
         backtrace: Backtrace,
     },
@@ -154,6 +164,22 @@ impl core::fmt::Display for Error {
 
 // Utility functions -------------------
 
+/// Lossless conversion from `u32` to `usize`.
+#[inline]
+#[expect(
+    clippy::as_conversions,
+    reason = "lossless because usize has at least 32 bits, which is asserted at compile time"
+)]
+const fn to_usize(x: u32) -> usize {
+    const {
+        assert!(
+            usize::BITS >= 32,
+            "less-avc requires at least 32-bit pointers"
+        );
+    }
+    x as usize
+}
+
 #[inline]
 fn next_multiple(a: u32, b: u32) -> u32 {
     a.div_ceil(b) * b
@@ -162,7 +188,14 @@ fn next_multiple(a: u32, b: u32) -> u32 {
 // H.264 definitions ------------------
 
 #[derive(Debug, PartialEq, Eq)]
-#[allow(dead_code, clippy::upper_case_acronyms)]
+#[expect(
+    dead_code,
+    reason = "complete table of `video_format` values (Table E-2); only `Unspecified` is used so far"
+)]
+#[expect(
+    clippy::upper_case_acronyms,
+    reason = "names follow the H.264 specification"
+)]
 enum VideoFormat {
     Component,
     PAL,
@@ -174,28 +207,12 @@ enum VideoFormat {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-struct TimingInfo {
-    /// The number of time units of a clock operating at the frequency
-    /// time_scale Hz that corresponds to one increment (called a clock tick) of
-    /// a clock tick counter.
-    num_units_in_tick: u32,
-
-    /// The number of time units that pass in one second.
-    time_scale: u32,
-
-    /// If true, the temporal distance between the HRD output times of any two
-    /// consecutive pictures in output order is constrained
-    fixed_frame_rate_flag: bool,
-}
-
-#[derive(Debug, PartialEq, Eq)]
 struct Vui {
     /// Whether intensity range in encoded signal uses full luma/chroma range.
     ///
     /// If false, the signal is "studio swing".
     full_range: bool,
     video_format: VideoFormat,
-    timing_info: Option<TimingInfo>,
 }
 
 impl Vui {
@@ -203,7 +220,6 @@ impl Vui {
         Self {
             full_range,
             video_format: VideoFormat::Unspecified,
-            timing_info: None,
         }
     }
 
@@ -241,12 +257,8 @@ impl Vui {
         // chroma_loc_info_present_flag 0
         bv.push(false);
 
-        // timing_info_present_flag
-        if let Some(_timing_info) = &self.timing_info {
-            todo!();
-        } else {
-            bv.push(false);
-        }
+        // timing_info_present_flag 0
+        bv.push(false);
 
         // nal_hrd_parameters_present_flag 0
         bv.push(false);
@@ -273,6 +285,7 @@ pub enum BitDepth {
 
 impl BitDepth {
     /// Return the number of bits
+    #[must_use]
     pub fn num_bits(&self) -> u8 {
         match self {
             Self::Depth8 => 8,
@@ -299,8 +312,7 @@ impl ProfileIdc {
     }
     fn profile_idc_byte(&self) -> u8 {
         match self {
-            Self::Bare(value) => *value,
-            Self::Extra((value, _)) => *value,
+            Self::Bare(value) | Self::Extra((value, _)) => *value,
         }
     }
     fn is_monochrome(&self) -> bool {
@@ -339,7 +351,6 @@ impl ProfileIdc {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 enum ChromaFormatIdc {
     Monochrome(BitDepth),
     // Theoretically, luma and chroma could have different bit depths, but
@@ -396,12 +407,10 @@ impl Sps {
         }
     }
 
-    #[allow(dead_code)]
     fn log2_max_frame_num(&self) -> u32 {
         self.log2_max_frame_num_minus4 + 4
     }
 
-    #[allow(dead_code)]
     fn log2_max_pic_order_cnt_lsb(&self) -> u32 {
         self.log2_max_pic_order_cnt_lsb_minus4 + 4
     }
@@ -460,7 +469,7 @@ impl Sps {
         if let Some(lrtb) = &self.frame_cropping {
             // frame_cropping_flag = 1
             bv.push(true);
-            for frame_crop_offset in lrtb.iter() {
+            for frame_crop_offset in lrtb {
                 bv.extend_exp_golomb(*frame_crop_offset);
             }
         } else {
@@ -487,7 +496,7 @@ impl Sps {
 }
 
 /// Picture parameter set
-#[derive(PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Pps {
     pic_parameter_set_id: u32,
     // In the future: expand with ability to set some parameters.
@@ -564,6 +573,10 @@ impl SliceHeader {
         Self {}
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "per-picture fields such as idr_pic_id will live here"
+    )]
     fn to_rbsp(&self, sps: &Sps, pps: &Pps) -> RbspData {
         // We are `slice_layer_without_partitioning_rbsp` because we have
         // nal_unit_type 5 (NalUnitType::CodedSliceOfAnIDRPicture). Also
@@ -599,7 +612,7 @@ impl SliceHeader {
                 bv.push(false);
             }
         } else {
-            todo!();
+            unreachable!("only pic_order_cnt_type 0 is implemented");
         }
 
         // dec_ref_pic_marking
@@ -621,7 +634,10 @@ impl SliceHeader {
     }
 }
 
-#[allow(non_camel_case_types)]
+#[expect(
+    non_camel_case_types,
+    reason = "names follow the H.264 specification (Table 7-11)"
+)]
 enum MacroblockType {
     // I_NxN,
     I_PCM,
@@ -661,7 +677,7 @@ fn test_macroblock_header() {
 fn copy_to_macroblock_8bit(
     mbs_row: usize,
     mbs_col: usize,
-    src_plane: &DataPlane,
+    src_plane: &DataPlane<'_>,
     dest: &mut Vec<u8>,
     dest_sz: usize,
 ) {
@@ -682,7 +698,7 @@ fn copy_to_macroblock_8bit(
 fn copy_to_macroblock_12bit(
     mbs_row: usize,
     mbs_col: usize,
-    src_plane: &DataPlane,
+    src_plane: &DataPlane<'_>,
     dest: &mut Vec<u8>,
     dest_sz: usize,
 ) {
@@ -705,7 +721,7 @@ fn macroblock(
     mbs_row: usize,
     mbs_col: usize,
     result: &mut RbspData,
-    y4m_frame: &YCbCrImage,
+    y4m_frame: &YCbCrImage<'_>,
     luma_only: bool,
 ) {
     if !(mbs_row == 0 && mbs_col == 0) {
@@ -755,7 +771,7 @@ fn macroblock(
 ///
 /// This is merely a newtype to indicate the type of data help within the
 /// `Vec<u8>`.
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub struct RbspData {
     /// Raw byte sequence payload (RBSP) data.
     pub data: Vec<u8>,
@@ -770,6 +786,7 @@ impl RbspData {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::nal_unit::rbsp_to_ebsp;
 
     // Data from https://www.cardinalpeak.com/blog/worlds-smallest-h-264-encoder
     const HELLO_SPS: &[u8] = &[
@@ -872,6 +889,15 @@ mod tests {
         let _pps = PicParameterSet::from_bits(&ctx, BitReader::new(&payload.data[..])).unwrap();
     }
 
+    fn dbg_hex(vals: &[u8]) -> &[u8] {
+        println!();
+        for v in vals {
+            println!("{v:03} 0b{v:08b} 0x{v:02x}");
+        }
+        println!();
+        vals
+    }
+
     #[test]
     fn test_slice_header() {
         let sps = Sps::new(ProfileIdc::baseline(), 5, 5, None, None);
@@ -884,15 +910,6 @@ mod tests {
         let pps = PicParameterSet::from_bits(&ctx, BitReader::new(&HELLO_PPS[5..])).unwrap();
         ctx.put_pic_param_set(pps);
 
-        fn dbg_hex(vals: &[u8]) -> &[u8] {
-            println!();
-            for v in vals.iter() {
-                println!("{:03} 0b{:08b} 0x{:02x}", v, v, v);
-            }
-            println!();
-            vals
-        }
-
         let encoded = NalUnit::new(
             NalRefIdc::One,
             NalUnitType::CodedSliceOfAnIDRPicture,
@@ -902,14 +919,13 @@ mod tests {
 
         let hello_slice_header = {
             let nal = RefNal::new(&FIXED_HELLO_SLICE_HEADER[4..], &[], true);
-            let hello_slice_header = h264_reader::nal::slice::SliceHeader::from_bits(
+            h264_reader::nal::slice::SliceHeader::from_bits(
                 &ctx,
                 &mut nal.rbsp_bits(),
                 nal.header().unwrap(),
             )
             .unwrap()
-            .0;
-            hello_slice_header
+            .0
         };
 
         let nal = RefNal::new(&encoded[4..], &[], true);
@@ -922,8 +938,8 @@ mod tests {
         .0;
 
         assert_eq!(
-            format!("{:?}", hello_slice_header),
-            format!("{:?}", slice_header)
+            format!("{hello_slice_header:?}"),
+            format!("{slice_header:?}")
         );
         assert_eq!(dbg_hex(&encoded), dbg_hex(FIXED_HELLO_SLICE_HEADER));
     }

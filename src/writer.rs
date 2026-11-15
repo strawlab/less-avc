@@ -18,6 +18,7 @@ use super::{Error, LessEncoder, Result, YCbCrImage};
 /// first frame (in the `Configured` variant). After the first frame is written,
 /// it will be in the `Recording` variant. (The `MovedOut` variant should never
 /// be observed and represents a temporary internal state.)
+#[derive(Debug)]
 enum WriteState<W> {
     Configured(W),
     Recording(RecordingState<W>),
@@ -25,7 +26,7 @@ enum WriteState<W> {
 }
 
 impl<W: Write> WriteState<W> {
-    fn write_frame(&mut self, frame: &YCbCrImage) -> Result<()> {
+    fn write_frame(&mut self, frame: &YCbCrImage<'_>) -> Result<()> {
         // Temporarily replace ourself with a dummy value.
         let orig_state = core::mem::replace(self, WriteState::MovedOut);
         let state = match orig_state {
@@ -65,25 +66,31 @@ impl<W: Write> WriteState<W> {
 
 /// Small helper struct holding writer and encoder for an ongoing encoding
 /// session.
+#[derive(Debug)]
 struct RecordingState<W> {
     wtr: W,
     encoder: LessEncoder,
 }
 
-/// Write images to an [std::io::Write] implementation in `.h264` file format.
+/// Write images to an [`std::io::Write`] implementation in `.h264` file format.
+#[derive(Debug)]
 pub struct H264Writer<W> {
     inner: WriteState<W>,
 }
 
 impl<W: Write> H264Writer<W> {
-    /// Create a new [H264Writer] from an [std::io::Write] implementation.
+    /// Create a new [`H264Writer`] from an [`std::io::Write`] implementation.
+    ///
+    /// # Errors
+    ///
+    /// This currently never fails.
     pub fn new(wtr: W) -> Result<Self> {
         Ok(Self {
             inner: WriteState::Configured(wtr),
         })
     }
 
-    /// Retrieve the underlying [std::io::Write] implementation.
+    /// Retrieve the underlying [`std::io::Write`] implementation.
     pub fn into_inner(self) -> W {
         match self.inner {
             WriteState::Configured(w) => w,
@@ -95,7 +102,11 @@ impl<W: Write> H264Writer<W> {
     }
 
     /// Encode and write a frame
-    pub fn write(&mut self, frame: &YCbCrImage) -> Result<()> {
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the frame cannot be encoded or writing fails.
+    pub fn write(&mut self, frame: &YCbCrImage<'_>) -> Result<()> {
         self.inner.write_frame(frame)
     }
 }

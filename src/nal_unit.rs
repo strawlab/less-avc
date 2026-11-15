@@ -7,12 +7,15 @@
 
 //! Network Abstraction Layer (NAL) encoding
 
-use super::*;
+use alloc::{vec, vec::Vec};
+
+use super::RbspData;
 
 /// Data to save a NAL unit
 ///
 /// The data is in the raw byte sequence payload (RBSP) representation and gets
-/// converted to a NAL unit by the [Self::to_annex_b_data] method.
+/// converted to a NAL unit by the [`Self::to_annex_b_data`] method.
+#[derive(Debug)]
 pub struct NalUnit {
     ref_idc: NalRefIdc,
     unit_type: NalUnitType,
@@ -20,7 +23,8 @@ pub struct NalUnit {
 }
 
 impl NalUnit {
-    /// Create new [NalUnit].
+    /// Create new [`NalUnit`].
+    #[must_use]
     pub fn new(ref_idc: NalRefIdc, unit_type: NalUnitType, rbsp_data: RbspData) -> Self {
         Self {
             ref_idc,
@@ -30,7 +34,7 @@ impl NalUnit {
     }
 
     fn to_buf(&self, with_frame: bool) -> Vec<u8> {
-        #[allow(clippy::identity_op)]
+        #[expect(clippy::identity_op, reason = "spells out the forbidden_zero_bit")]
         // forbidden_zero_bit = 0
         let nal_byte = 0x00 | (self.ref_idc.nal_ref_idc() << 5) | self.unit_type.nal_unit_type();
 
@@ -52,14 +56,15 @@ impl NalUnit {
         result
     }
 
-    /// Return a single "naked" NAL unit.
-    ///
-    /// This is the encapsulated byte sequence payload (EBSP) without NALU
-    /// Header.
+    /// Return a single "naked" NAL unit: the one-byte NAL unit header followed
+    /// by the encapsulated byte sequence payload (EBSP), without an Annex B
+    /// start code.
+    #[must_use]
     pub fn to_nal_unit(&self) -> Vec<u8> {
         self.to_buf(false)
     }
     /// Return a single NAL unit encoded for direct saving to `.h264` file.
+    #[must_use]
     pub fn to_annex_b_data(&self) -> Vec<u8> {
         self.to_buf(true)
     }
@@ -68,9 +73,7 @@ impl NalUnit {
 /// Calculate the maximum possible NAL buffer size for a given RBSP size.
 #[inline]
 fn calc_max_nal_buf_size(rbsp_size: usize) -> usize {
-    (((rbsp_size as u32 * 3).div_ceil(2)) * 2)
-        .try_into()
-        .unwrap()
+    rbsp_size.strict_mul(3).div_ceil(2).strict_mul(2)
 }
 
 /// Convert Raw byte sequence payload (RBSP) data to Encapsulated Byte Sequence
@@ -110,7 +113,7 @@ pub(crate) fn rbsp_to_ebsp(rbsp_buf: &[u8], nal_buf: &mut [u8]) -> usize {
                 }
             } else {
                 // next index is not null, use input up to and including null
-                let src = &input_buf[..first_idx + 1];
+                let src = &input_buf[..=first_idx];
                 nal_buf[dest_len..dest_len + src.len()].copy_from_slice(src);
                 dest_len += src.len();
                 input_buf = &input_buf[src.len()..];
@@ -193,7 +196,7 @@ fn test_nal_encoding_roundtrip() {
         vec![0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03],
         vec![0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04],
     ];
-    for orig in test_vecs.iter() {
+    for orig in &test_vecs {
         let mut encoded = vec![0u8; calc_max_nal_buf_size(orig.len())];
         let sz = rbsp_to_ebsp(orig, &mut encoded);
         encoded.truncate(sz);
@@ -206,11 +209,15 @@ fn test_nal_encoding_roundtrip() {
 /// Possible values for the `nal_ref_idc` field in the `nal_unit`.
 ///
 /// Encodes to 2 bits.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NalRefIdc {
-    // TODO: could these have better names?
+    /// `nal_ref_idc` 0: not used for reference.
     Zero,
+    /// `nal_ref_idc` 1
     One,
+    /// `nal_ref_idc` 2
     Two,
+    /// `nal_ref_idc` 3
     Three,
 }
 
@@ -228,8 +235,7 @@ impl NalRefIdc {
 /// Possible values for the `nal_unit_type` field in `nal_unit`.
 ///
 /// Encodes to 5 bits.
-#[allow(dead_code)]
-#[derive(PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum NalUnitType {
     /// Unspecified
@@ -269,7 +275,8 @@ impl NalUnitType {
     }
 }
 
-/// The initial [NalUnit] returned when starting a [LessEncoder].
+/// The initial [`NalUnit`]s returned when starting a [`LessEncoder`](crate::LessEncoder).
+#[derive(Debug)]
 pub struct InitialNalUnits {
     /// sequence parameter set NAL unit
     pub sps: NalUnit,
@@ -281,7 +288,7 @@ pub struct InitialNalUnits {
 
 impl IntoIterator for InitialNalUnits {
     type Item = NalUnit;
-    type IntoIter = alloc::vec::IntoIter<Self::Item>;
+    type IntoIter = vec::IntoIter<Self::Item>;
     fn into_iter(self) -> Self::IntoIter {
         vec![self.sps, self.pps, self.frame].into_iter()
     }
