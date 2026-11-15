@@ -1,10 +1,12 @@
+//! Encode frames with SEI precision time stamps and a comment to `sei.h264`.
+
 use std::io::Write;
 
 use chrono::TimeZone;
 
 use less_avc::nal_unit::NalUnit;
-use less_avc::sei::*;
-use testbench::*;
+use less_avc::sei::{SupplementalEnhancementInformation, UserDataUnregistered};
+use testbench::{PixFmt, generate_image};
 
 /// Create precision time stamp as descripted in MISB Standard 0604
 fn precision_time_stamp(timestamp: chrono::DateTime<chrono::Utc>) -> UserDataUnregistered {
@@ -46,13 +48,14 @@ fn to_annex_b(udu: UserDataUnregistered) -> Vec<u8> {
 }
 
 fn main() -> anyhow::Result<()> {
-    let input_yuv = generate_image(&PixFmt::Rgb8, 1920, 1080).unwrap();
+    let input_yuv = generate_image(&PixFmt::Rgb8, 1920, 1080)?;
     let frame_view = input_yuv.view();
     let mut fd = std::fs::File::create("sei.h264")?;
 
     let mut timestamp = chrono::Utc
         .with_ymd_and_hms(2022, 11, 19, 12, 34, 56)
-        .unwrap();
+        .single()
+        .ok_or_else(|| anyhow::anyhow!("invalid timestamp"))?;
 
     let (initial_nal_units, mut encoder) = less_avc::LessEncoder::new(&frame_view)?;
 
@@ -65,7 +68,7 @@ fn main() -> anyhow::Result<()> {
 
     for _ in 0..9 {
         timestamp += chrono::Duration::milliseconds(50);
-        let nal_unit = encoder.encode(&frame_view).unwrap();
+        let nal_unit = encoder.encode(&frame_view)?;
         fd.write_all(&timestamp_to_nal_unit(timestamp))?;
         fd.write_all(&nal_unit.to_annex_b_data())?;
     }

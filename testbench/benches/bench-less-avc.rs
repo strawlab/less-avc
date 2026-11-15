@@ -1,3 +1,4 @@
+//! Benchmarks (nightly only).
 #![feature(test)]
 extern crate test;
 
@@ -26,19 +27,17 @@ mod bench {
                 data: vec![0u8; 1024 * 1024],
             },
         );
-        b.iter(|| {
-            one_megabyte.to_annex_b_data();
-        });
+        b.iter(|| one_megabyte.to_annex_b_data());
     }
 
     #[bench]
     fn mono12_1920x1080_write(b: &mut Bencher) {
-        bench_write(b, &PixFmt::Mono12, 1920, 1080)
+        bench_write(b, &PixFmt::Mono12, 1920, 1080);
     }
 
     #[bench]
     fn mono8_1920x1080_write(b: &mut Bencher) {
-        bench_write(b, &PixFmt::Mono8, 1920, 1080)
+        bench_write(b, &PixFmt::Mono8, 1920, 1080);
     }
 
     #[bench]
@@ -53,11 +52,11 @@ mod bench {
 
     #[bench]
     fn rgb12_1920x1080_write(b: &mut Bencher) {
-        bench_write(b, &PixFmt::Rgb12, 1920, 1080)
+        bench_write(b, &PixFmt::Rgb12, 1920, 1080);
     }
 
     #[bench]
     fn rgb8_1920x1080_write(b: &mut Bencher) {
-        bench_write(b, &PixFmt::Rgb8, 1920, 1080)
+        bench_write(b, &PixFmt::Rgb8, 1920, 1080);
     }
 }
