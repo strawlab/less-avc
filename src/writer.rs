@@ -52,7 +52,7 @@ impl<W: Write> WriteState<W> {
                 return Err(Error::InconsistentState {
                     #[cfg(feature = "backtrace")]
                     backtrace: std::backtrace::Backtrace::capture(),
-                })
+                });
             }
         };
 

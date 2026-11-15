@@ -2,8 +2,8 @@
 name = "testbench"
 description = "testing and benchmarks for the less-avc crate"
 version = "0.1.0"
-edition = "2021"
-rust-version = "1.73"
+edition = "2024"
+rust-version = "1.100"
 
 [dependencies]
 less-avc = { path = ".." }

@@ -778,9 +778,9 @@ mod tests {
     const HELLO_MACROBLOCK_HEADER: &[u8] = &[0x0d, 0x00];
 
     use h264_reader::{
-        nal::{pps::PicParameterSet, sps::SeqParameterSet, Nal, RefNal},
-        rbsp::BitReader,
         Context,
+        nal::{Nal, RefNal, pps::PicParameterSet, sps::SeqParameterSet},
+        rbsp::BitReader,
     };
 
     #[test]

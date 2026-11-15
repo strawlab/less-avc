@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use less_avc::{
-    ycbcr_image::{DataPlane, Planes, YCbCrImage},
     BitDepth,
+    ycbcr_image::{DataPlane, Planes, YCbCrImage},
 };
 
 use tiff::decoder::Decoder as TiffDecoder;

@@ -2,12 +2,12 @@
 name = "less-avc"
 description = "less Advanced Video Coding (H.264) encoding"
 version = "0.1.5"
-edition = "2021"
+edition = "2024"
 authors = ["Andrew Straw <strawman@astraw.com>"]
 license = "MIT/Apache-2.0"
 categories = ["multimedia::video"]
 repository = "https://github.com/strawlab/less-avc"
-rust-version = "1.73"
+rust-version = "1.100"
 
 [dependencies]
 bitvec = { version = "1.0.1", default-features = false, features = ["alloc"] }
@@ -23,5 +23,6 @@ backtrace = []
 std = []
 
 [workspace]
+resolver = "3"
 
 members = ["testbench"]
