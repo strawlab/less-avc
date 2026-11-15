@@ -33,27 +33,36 @@ impl NalUnit {
         }
     }
 
-    fn to_buf(&self, with_frame: bool) -> Vec<u8> {
-        #[expect(clippy::identity_op, reason = "spells out the forbidden_zero_bit")]
-        // forbidden_zero_bit = 0
-        let nal_byte = 0x00 | (self.ref_idc.nal_ref_idc() << 5) | self.unit_type.nal_unit_type();
+    /// Upper bound of the length of [`Self::to_nal_unit`], which is also
+    /// what [`Self::write_nal_unit`] appends at most.
+    #[must_use]
+    pub fn max_nal_unit_len(&self) -> usize {
+        max_nal_len(self.rbsp_data.data.len(), false)
+    }
 
-        let rbsp_buf = &self.rbsp_data.data;
-        let rbsp_size = rbsp_buf.len();
-        let max_nal_buf_size = calc_max_nal_buf_size(rbsp_size);
+    /// Upper bound of the length of [`Self::to_annex_b_data`], which is also
+    /// what [`Self::write_annex_b`] appends at most.
+    #[must_use]
+    pub fn max_annex_b_len(&self) -> usize {
+        max_nal_len(self.rbsp_data.data.len(), true)
+    }
 
-        let n_start = if with_frame { 5 } else { 1 };
-        let mut result = vec![0u8; n_start + max_nal_buf_size];
-        if with_frame {
-            result[..4].copy_from_slice(&[0x00, 0x00, 0x00, 0x01]);
-        }
-        result[n_start - 1] = nal_byte;
+    /// Append the bytes of [`Self::to_nal_unit`] to `out`.
+    ///
+    /// This reserves [`Self::max_nal_unit_len`] bytes in `out` first. If `out`
+    /// already has that much spare capacity, nothing is allocated, so a buffer
+    /// can be reused across NAL units, and a caller that must not abort on
+    /// allocation failure can obtain the capacity with [`Vec::try_reserve`].
+    pub fn write_nal_unit(&self, out: &mut Vec<u8>) {
+        write_nal(self.header_byte(), &self.rbsp_data.data, false, out);
+    }
 
-        let nal_buf_sz = rbsp_to_ebsp(&self.rbsp_data.data, &mut result[n_start..]);
-        let final_sz = n_start + nal_buf_sz;
-        result.truncate(final_sz);
-
-        result
+    /// Append the bytes of [`Self::to_annex_b_data`] to `out`.
+    ///
+    /// This reserves [`Self::max_annex_b_len`] bytes in `out` first; see
+    /// [`Self::write_nal_unit`] for how to avoid allocation.
+    pub fn write_annex_b(&self, out: &mut Vec<u8>) {
+        write_nal(self.header_byte(), &self.rbsp_data.data, true, out);
     }
 
     /// Return a single "naked" NAL unit: the one-byte NAL unit header followed
@@ -61,18 +70,59 @@ impl NalUnit {
     /// start code.
     #[must_use]
     pub fn to_nal_unit(&self) -> Vec<u8> {
-        self.to_buf(false)
+        let mut out = Vec::new();
+        self.write_nal_unit(&mut out);
+        out
     }
+
     /// Return a single NAL unit encoded for direct saving to `.h264` file.
     #[must_use]
     pub fn to_annex_b_data(&self) -> Vec<u8> {
-        self.to_buf(true)
+        let mut out = Vec::new();
+        self.write_annex_b(&mut out);
+        out
     }
+
+    fn header_byte(&self) -> u8 {
+        nal_header_byte(&self.ref_idc, &self.unit_type)
+    }
+}
+
+/// The one-byte NAL unit header.
+pub(crate) fn nal_header_byte(ref_idc: &NalRefIdc, unit_type: &NalUnitType) -> u8 {
+    #[expect(clippy::identity_op, reason = "spells out the forbidden_zero_bit")]
+    // forbidden_zero_bit = 0
+    let byte = 0x00 | (ref_idc.nal_ref_idc() << 5) | unit_type.nal_unit_type();
+    byte
+}
+
+/// Annex B start code (with the optional leading `zero_byte`).
+const START_CODE: [u8; 4] = [0x00, 0x00, 0x00, 0x01];
+
+/// Upper bound of a serialized NAL unit with an RBSP of `rbsp_len` bytes.
+pub(crate) fn max_nal_len(rbsp_len: usize, with_start_code: bool) -> usize {
+    let header = if with_start_code {
+        START_CODE.len() + 1
+    } else {
+        1
+    };
+    header.strict_add(calc_max_nal_buf_size(rbsp_len))
+}
+
+/// Append a NAL unit (optionally with start code) to `out`, reserving its
+/// maximum size first.
+pub(crate) fn write_nal(header_byte: u8, rbsp: &[u8], with_start_code: bool, out: &mut Vec<u8>) {
+    out.reserve(max_nal_len(rbsp.len(), with_start_code));
+    if with_start_code {
+        out.extend_from_slice(&START_CODE);
+    }
+    out.push(header_byte);
+    append_ebsp(rbsp, out);
 }
 
 /// Calculate the maximum possible NAL buffer size for a given RBSP size.
 ///
-/// [`rbsp_to_ebsp`] inserts an `emulation_prevention_three_byte` only after
+/// [`append_ebsp`] inserts an `emulation_prevention_three_byte` only after
 /// two zero bytes that are followed by a third byte (H.264 7.4.1), so at most
 /// one byte per two input bytes, whatever the input. (It never appends the
 /// final `0x03` that 7.4.1 requires after an RBSP ending in `0x00`; that case
@@ -90,9 +140,9 @@ fn test_worst_case_fits_max_nal_buf_size() {
             vec![0u8; len],
             [0u8, 0, 1].repeat(len / 3 + 1)[..len].to_vec(),
         ] {
-            let mut encoded = vec![0u8; calc_max_nal_buf_size(len)];
-            let sz = rbsp_to_ebsp(&rbsp, &mut encoded);
-            encoded.truncate(sz);
+            let mut encoded = Vec::new();
+            append_ebsp(&rbsp, &mut encoded);
+            assert!(encoded.len() <= calc_max_nal_buf_size(len));
             // `decode_nal` skips the first byte, which would be the NAL header.
             encoded.insert(0, 0);
             let decoded = h264_reader::rbsp::decode_nal(&encoded).unwrap();
@@ -102,59 +152,34 @@ fn test_worst_case_fits_max_nal_buf_size() {
 }
 
 /// Convert Raw byte sequence payload (RBSP) data to Encapsulated Byte Sequence
-/// Payload (EBSP) bytes.
-pub(crate) fn rbsp_to_ebsp(rbsp_buf: &[u8], nal_buf: &mut [u8]) -> usize {
-    let rbsp_size = rbsp_buf.len();
-    let max_nal_buf_size = calc_max_nal_buf_size(rbsp_size);
-    assert!(nal_buf.len() >= max_nal_buf_size);
-    let mut dest_len = 0;
-
-    let mut input_buf = rbsp_buf;
+/// Payload (EBSP) bytes, appending them to `out`.
+///
+/// At most [`calc_max_nal_buf_size`] bytes are appended.
+pub(crate) fn append_ebsp(rbsp: &[u8], out: &mut Vec<u8>) {
+    let mut input_buf = rbsp;
 
     while let Some(first_idx) = memchr::memchr(0x00, input_buf) {
-        if first_idx + 1 < input_buf.len() {
-            // more input exists
-            if input_buf[first_idx + 1] == 0x00 {
-                // two nulls in a row
-                if first_idx + 2 < input_buf.len() {
-                    // it is longer
-                    let pos3 = input_buf[first_idx + 2];
-                    if needs_protecting_in_pos3(pos3) {
-                        let src = &input_buf[..first_idx + 2];
-                        nal_buf[dest_len..dest_len + src.len()].copy_from_slice(src);
-                        dest_len += src.len();
-                        nal_buf[dest_len] = 0x03;
-                        dest_len += 1;
-                        input_buf = &input_buf[src.len()..];
-                    } else {
-                        let src = &input_buf[..first_idx + 2];
-                        nal_buf[dest_len..dest_len + src.len()].copy_from_slice(src);
-                        dest_len += src.len();
-                        input_buf = &input_buf[src.len()..];
-                    }
-                } else {
-                    // no more input
-                    break;
-                }
-            } else {
-                // next index is not null, use input up to and including null
-                let src = &input_buf[..=first_idx];
-                nal_buf[dest_len..dest_len + src.len()].copy_from_slice(src);
-                dest_len += src.len();
-                input_buf = &input_buf[src.len()..];
-            }
-        } else {
-            // no more input
-            break;
+        if input_buf.get(first_idx + 1) != Some(&0x00) {
+            // A lone zero (or the last byte): copy up to and including it.
+            let (src, rest) = input_buf.split_at(first_idx + 1);
+            out.extend_from_slice(src);
+            input_buf = rest;
+            continue;
         }
+        // Two zeros in a row.
+        let Some(&pos3) = input_buf.get(first_idx + 2) else {
+            // They end the input.
+            break;
+        };
+        let (src, rest) = input_buf.split_at(first_idx + 2);
+        out.extend_from_slice(src);
+        if needs_protecting_in_pos3(pos3) {
+            out.push(0x03); // emulation_prevention_three_byte
+        }
+        input_buf = rest;
     }
 
-    if !input_buf.is_empty() {
-        nal_buf[dest_len..dest_len + input_buf.len()].copy_from_slice(input_buf);
-        dest_len += input_buf.len();
-    }
-
-    dest_len
+    out.extend_from_slice(input_buf);
 }
 
 #[inline]
@@ -222,9 +247,8 @@ fn test_nal_encoding_roundtrip() {
         vec![0x68, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04],
     ];
     for orig in &test_vecs {
-        let mut encoded = vec![0u8; calc_max_nal_buf_size(orig.len())];
-        let sz = rbsp_to_ebsp(orig, &mut encoded);
-        encoded.truncate(sz);
+        let mut encoded = Vec::new();
+        append_ebsp(orig, &mut encoded);
 
         let decoded = h264_reader::rbsp::decode_nal(&encoded).unwrap();
         assert_eq!(&orig.as_slice()[1..], decoded.as_ref());

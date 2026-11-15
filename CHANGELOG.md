@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Debug` implementations for all public types.
 - `LessEncoder::MAX_DIMENSION` (2^20 pixels): larger widths or heights are
   rejected with `Error::UnsupportedImageSize`.
+- `NalUnit::write_annex_b` and `NalUnit::write_nal_unit` append to a
+  caller-provided `Vec<u8>`, with `NalUnit::max_annex_b_len` and
+  `NalUnit::max_nal_unit_len` giving the space needed. A buffer with that much
+  spare capacity is reused without allocating, and callers that must not abort
+  on allocation failure can reserve it with `Vec::try_reserve`.
 
 ### Fixed
 

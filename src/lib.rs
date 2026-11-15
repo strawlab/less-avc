@@ -866,7 +866,7 @@ impl RbspData {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nal_unit::rbsp_to_ebsp;
+    use crate::nal_unit::append_ebsp;
 
     // Data from https://www.cardinalpeak.com/blog/worlds-smallest-h-264-encoder
     const HELLO_SPS: &[u8] = &[
@@ -897,9 +897,8 @@ mod tests {
         // `decode_nal` consumes the first byte as the NAL header
         assert_eq!(decode_nal(nal_with_escape).unwrap().deref(), rbsp);
 
-        let mut nal2 = vec![0u8; rbsp.len() * 3];
-        let sz = rbsp_to_ebsp(rbsp, &mut nal2);
-        nal2.truncate(sz);
+        let mut nal2 = Vec::new();
+        append_ebsp(rbsp, &mut nal2);
         nal2.insert(0, 0); // `decode_nal` needs first byte
 
         assert_eq!(decode_nal(&nal2).unwrap().deref(), rbsp);
