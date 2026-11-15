@@ -79,7 +79,8 @@ pub enum Error {
         #[cfg(feature = "backtrace")]
         backtrace: Backtrace,
     },
-    /// Internal error: the encoder is in an unexpected state.
+    /// A previous write to the sink of an `H264Writer` failed, so the
+    /// writer cannot be used further.
     InconsistentState {
         /// Where the error was created.
         #[cfg(feature = "backtrace")]
@@ -148,7 +149,10 @@ impl core::fmt::Display for Error {
                 #[cfg(feature = "backtrace")]
                     backtrace: _,
             } => {
-                write!(f, "internal error: inconsistent state")
+                write!(
+                    f,
+                    "a previous write failed; the writer cannot be used further"
+                )
             }
             #[cfg(feature = "std")]
             Error::IoError {

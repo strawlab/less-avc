@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   wrong `payloadSize` (H.264 7.3.2.3.1), so decoders misparsed them. Found by
   pathscale/ps-less-avc, whose review of this crate also prompted several
   other fixes below.
+- `H264Writer` became unusable after any error, even one caused by a frame
+  that could not be encoded, and `into_inner` then panicked. Now encoding
+  errors leave the writer usable and write nothing; only a failed write to the
+  sink makes it unusable (`Error::InconsistentState`), and `into_inner` always
+  returns the sink.
 - The `backtrace` feature builds on stable rust and enables `std`.
 - Out-of-range Exp-Golomb values panic in release builds instead of silently
   producing a wrong codeword.
