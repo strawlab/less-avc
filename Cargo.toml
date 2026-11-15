@@ -4,9 +4,11 @@ description = "less Advanced Video Coding (H.264) encoding"
 version = "0.1.5"
 edition = "2024"
 authors = ["Andrew Straw <strawman@astraw.com>"]
-license = "MIT/Apache-2.0"
-categories = ["multimedia::video"]
+license = "MIT OR Apache-2.0"
+readme = "README.md"
 repository = "https://github.com/strawlab/less-avc"
+keywords = ["h264", "avc", "video", "encoder", "lossless"]
+categories = ["multimedia::video", "multimedia::encoding", "no-std"]
 rust-version = "1.100"
 
 [dependencies]
