@@ -72,6 +72,26 @@ mod bench {
     }
 
     #[bench]
+    fn rgb888_1920x1080_encode_annex_b_into(b: &mut Bencher) {
+        let pixels: Vec<u8> = (0..1920 * 1080 * 3)
+            .map(|i: usize| u8::try_from(i % 251).unwrap())
+            .collect();
+        let image = less_avc::rgb_image::RgbImage {
+            data: &pixels,
+            stride: 1920 * 3,
+            width: 1920,
+            height: 1080,
+        };
+        let (_initial, mut encoder) = less_avc::LessEncoder::new_rgb(&image).unwrap();
+        let mut out = Vec::with_capacity(encoder.max_annex_b_len());
+        b.iter(|| {
+            out.clear();
+            encoder.encode_rgb_annex_b_into(&image, &mut out).unwrap();
+            out.len()
+        });
+    }
+
+    #[bench]
     fn rgb12_1920x1080_write(b: &mut Bencher) {
         bench_write(b, &PixFmt::Rgb12, 1920, 1080);
     }

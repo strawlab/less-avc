@@ -13,6 +13,10 @@ Features and characteristics:
 - No use of `unsafe`.
 - Lossless encoding of 8 bit and 12 bit monochrome (luminance only 4:0:0) and
   color (4:2:0) data.
+- Lossless encoding of 8 bit RGB (interleaved RGB888) as 4:4:4 with the
+  identity color matrix, so RGB values are stored without conversion. This
+  needs a decoder supporting the High 4:4:4 Predictive profile, such as
+  ffmpeg; openh264, web browsers and most hardware decoders do not.
 - Includes an optimized path for luminance-only data in which no chroma data is
   saved.
 - Encodes using ALL-Intra, also called All-I. Every frame is recorded as an I
@@ -24,7 +28,8 @@ Features and characteristics:
 - Requires rust 1.100 or later.
 
 Desired but not implemented feature:
- - Support for other bit-depths and chroma sampling resolutions (e.g. 4:4:4).
+ - Support for other bit-depths and chroma sampling resolutions (e.g. YCbCr
+   4:4:4, 12 bit RGB).
 
 Worthy of consideration features:
  - Support for context-adaptive variable-length coding (CAVLC).
