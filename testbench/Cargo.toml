@@ -17,7 +17,7 @@ semver = "1.0.14"
 backtrace = ["less-avc/backtrace"]
 
 [dev-dependencies]
-openh264 = "0.4.0"
+openh264 = "0.9.10"
 tempfile = "3.3.0"
 chrono = "0.4.23"
 
