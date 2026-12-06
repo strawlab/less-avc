@@ -9,6 +9,8 @@
 
 use std::io::Write as _;
 
+use openh264::formats::YUVSource as _;
+
 use testbench::{MyPlanes, PixFmt, generate_image};
 
 #[test]
@@ -49,7 +51,7 @@ fn check_roundtrip_openh264(pixfmt: &PixFmt, width: u32, height: u32) -> anyhow:
         .decode(&h264_raw_buf)?
         .ok_or_else(|| anyhow::anyhow!("no frame decoded"))?;
 
-    let (oys, ous, ovs) = decoded_yuv.strides_yuv();
+    let (oys, ous, ovs) = decoded_yuv.strides();
     let width = usize::try_from(width)?;
     let height = usize::try_from(height)?;
 
@@ -58,7 +60,7 @@ fn check_roundtrip_openh264(pixfmt: &PixFmt, width: u32, height: u32) -> anyhow:
     let input_valid_size = luma.stride * height;
     for (input_y_row, decoded_y_row) in luma.data[..input_valid_size]
         .chunks_exact(luma.stride)
-        .zip(decoded_yuv.y_with_stride().chunks_exact(oys))
+        .zip(decoded_yuv.y().chunks_exact(oys))
     {
         assert_eq!(decoded_y_row[..width], input_y_row[..width]);
     }
@@ -71,8 +73,8 @@ fn check_roundtrip_openh264(pixfmt: &PixFmt, width: u32, height: u32) -> anyhow:
     let chroma_width = width / 2;
 
     for (plane, decoded, decoded_stride) in [
-        (cb_plane, decoded_yuv.u_with_stride(), ous),
-        (cr_plane, decoded_yuv.v_with_stride(), ovs),
+        (cb_plane, decoded_yuv.u(), ous),
+        (cr_plane, decoded_yuv.v(), ovs),
     ] {
         let input_valid_size = plane.stride * (height / 2);
         for (input_row, decoded_row) in plane.data[..input_valid_size]
