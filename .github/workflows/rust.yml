@@ -52,13 +52,19 @@ jobs:
           rustup default ${{ matrix.toolchain }}
       - name: Build and test
         run: cargo test
-      - name: Install FFMPEG
-        if: runner.os != 'macOS'
-        uses: FedericoCarboni/setup-ffmpeg@8073ccb51e517ed576e6871c7f2360c6de4ebb7c # main, 2026-06-01 (node24; no release since v3.1)
-      - name: Install FFMPEG (macOS)
-        # See https://github.com/federicocarboni/setup-ffmpeg/issues/21
+      - name: Install ffmpeg (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: Install ffmpeg (Windows)
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --no-progress -y
+      - name: Install ffmpeg (macOS)
         if: runner.os == 'macOS'
         run: brew install ffmpeg
+      - name: Show ffmpeg version
+        run: ffmpeg -version
       - name: Integration tests, including roundtrip through ffmpeg and openh264
         run: cd testbench && cargo test
 
