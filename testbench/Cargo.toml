@@ -10,7 +10,7 @@ publish = false
 less-avc = { path = ".." }
 anyhow = "1"
 y4m = "0.8.0"
-tiff = "0.9.0"
+tiff = "0.11.3"
 semver = "1.0.14"
 
 [features]
